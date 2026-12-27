@@ -45,22 +45,30 @@ llm-stack-from-primitives/
 │   ├── scripts/demo.py           # 端到端冒烟：BPE -> 训练 -> 评测
 │   └── tests/                    # 64 个单元测试
 ├── cpp/                          # FlashAttention CPU 参考实现（CMake + CTest）
+├── c/                            # FlashAttention CPU 参考实现（C99 + Makefile，零依赖）
 ├── rust/                         # 字节级 BPE 分词器（cargo test）
 ├── go/                           # 数据清洗流水线（go test）
 ├── typescript/                   # 评测指标与报告（tsc + node --test）
+├── java/                         # 字节级 BPE 分词器（Maven + JUnit 5）
+├── csharp/                       # Scaling Law 幂律拟合（.NET 8 控制台自检）
+├── scripts/                      # 各语言构建脚本 build_<lang>.sh
+├── Makefile                      # 统一入口：make all / make <lang> / make clean
 ├── third_party/                  # 7 个参考仓库的 git submodule
-└── .github/workflows/            # ci.yml（5 个 CPU job） + gpu-paused.yml（GPU 任务暂停）
+└── .github/workflows/            # ci.yml（8 个 CPU job） + gpu-paused.yml（GPU 任务暂停）
 ```
 
-## 4. 语言 × 环节映射（为什么是这 5 种语言）
+## 4. 语言 × 环节映射（8 种语言）
 
 | 语言 | 承载的环节 | 选择理由 |
 | --- | --- | --- |
 | Python / NumPy | 全部 8 个环节的参考实现 | 教学清晰、验证数学正确性（梯度检查、数值等价）最快 |
 | C++ | FlashAttention | 贴近 CUDA kernel 的显式循环 / 内存访问思维，CPU 版即可验证分块与在线 softmax |
+| C | FlashAttention（Makefile 版） | 最贴近硬件的 C99 零依赖实现，验证纯 C + libm 的工程构建方式 |
 | Rust | BPE 分词器 | 零依赖、强类型、可复现的 tokenizer 工程实现 |
 | Go | 数据清洗 | 并发友好的数据管线语言，标准库即可完成去重 / 正则脱敏 |
 | TypeScript | 评测指标 | 评测报告要进前端/看板，V8 下计算指标并直接产出 JSON |
+| Java | BPE 分词器（Maven + JUnit 5） | 企业后端主流工程栈：Maven 标准构建 + JUnit 5 测试 |
+| C# (.NET 8) | Scaling Law 幂律拟合 | .NET 生态的数值计算与自检入口，`dotnet build/run` 一条龙 |
 
 ## 5. 参考仓库（git submodule）
 

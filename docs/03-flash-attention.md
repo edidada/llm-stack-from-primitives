@@ -48,9 +48,11 @@ Triton 实现的关键细节（来自上游教程）：
 
 - Python：`python/llm_stack/attention.py`（`naive_attention` / `flash_attention` / `lse_reference`，支持 `(H,T,D)` 与 `(B,H,T,D)`、交叉注意力 `tq != tk`、任意 `block_size`）
 - C++17：`cpp/include/flash_attention_cpu.hpp`、`cpp/src/flash_attention_cpu.cpp`（单头 CPU 参考实现，CMake + CTest）
+- C99：`c/include/attention.h`、`c/src/attention.c`（单头 CPU 参考实现，Makefile + libm，零依赖；测试 `c/tests/test_attention.c` 用 xorshift64* 生成确定性输入）
 - 测试：
   - `python/tests/test_attention.py`：`(tq, tk) ∈ {(8,8),(8,12),(37,37)} × block ∈ {1,4,8,16}` × causal/非 causal，flash 与 naive 误差 `< 1e-10`；LSE 与参考一致；第一 token 因果输出等于 `v[0]`
   - `cpp/tests/test_flash_attention.cpp`：`{(8,8),(9,13),(37,37),(1,17)} × block ∈ {1,4,8,16,64}`，误差 `< 1e-9`；attention 权重对全 1 的 V 求和恒为 1；非法 `block_size=0` 抛异常
+  - `c/tests/test_attention.c`：同样的 shape/block 组合，误差 `< 1e-9`；因果首 token 等于 `v[0]`；非法参数返回负值
 
 ## 5. 工程提示
 
@@ -68,6 +70,9 @@ cd python && pytest -q tests/test_attention.py -v
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build --parallel
 ctest --test-dir cpp/build --output-on-failure
+
+# C99（Makefile）
+bash scripts/build_c.sh    # 等价于 make -C c test
 ```
 
 上游参考：`third_party/Reimplementation_flash-attention-from-scratch`（16 步 CUDA 优化，A100 达官方 FlashAttention-2 的 99.2%）、

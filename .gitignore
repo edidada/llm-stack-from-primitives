@@ -9,6 +9,16 @@ python/artifacts/
 # C++
 cpp/build/
 
+# C
+c/build/
+
+# Java / Maven
+java/target/
+
+# C# / .NET
+csharp/bin/
+csharp/obj/
+
 # Rust
 rust/target/
 

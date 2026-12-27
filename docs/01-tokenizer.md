@@ -32,6 +32,7 @@ decode 时按字节拼接，再用 `errors="replace"` 解码，非法字节序�
 
 - Python：`python/llm_stack/tokenizer.py`（`ByteBPETokenizer`：`train / encode / decode / save / load`）
 - Rust：`rust/src/lib.rs`（零依赖实现，`pretokenize` 近似 GPT-2 规则：字母串/数字串/空白串/符号串，单前导空格附着到后续词）
+- Java 17：`java/src/main/java/com/llmstack/tokenizer/ByteBpeTokenizer.java`（Maven + JUnit 5，`java/src/test/.../ByteBpeTokenizerTest.java`）
 - 上游参考：`third_party/Domain-Specific-BPE-Tokenizer`、`third_party/llm-from-scratch`、`third_party/modern-llm-notebook`
 
 测试覆盖（`python/tests/test_tokenizer.py`、`rust/tests/bpe_test.rs`）：

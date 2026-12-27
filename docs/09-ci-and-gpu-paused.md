@@ -4,7 +4,7 @@
 
 | 工作流文件 | 触发方式 | 内容 | 状态 |
 | --- | --- | --- | --- |
-| `.github/workflows/ci.yml` | `push`（main）/ `pull_request` / `workflow_dispatch` | `python`、`cpp`、`rust`、`go`、`typescript` 5 个 CPU job | **全部启用，须全绿** |
+| `.github/workflows/ci.yml` | `push`（main）/ `pull_request` / `workflow_dispatch` | `python`、`cpp`、`rust`、`go`、`typescript`、`c`、`java`、`csharp` 8 个 CPU job | **全部启用，须全绿** |
 | `.github/workflows/gpu-paused.yml` | 仅 `workflow_dispatch` | `triton-flash-attention`、`multigpu-ddp`、`grpo-training`、`real-model-eval` 4 个 GPU job | **已暂停（`if: false`）** |
 
 ## 2. ci.yml 各 job 做什么
@@ -48,6 +48,26 @@ npm ci
 npm run build                      # tsc 编译 src/ 与 test/ 到 dist/
 npm test                           # node --test dist/test/metrics.test.js
 ```
+
+### c（ubuntu-latest，gcc / make，构建脚本 `scripts/build_c.sh`）
+
+```bash
+bash scripts/build_c.sh            # make clean && make test（C99 + libm，零第三方依赖）
+```
+
+### java（ubuntu-latest，Temurin 17 / Maven，构建脚本 `scripts/build_java.sh`）
+
+```bash
+bash scripts/build_java.sh         # mvn -B -ntp clean test（JUnit 5：ByteBpeTokenizerTest 9 个用例）
+```
+
+### csharp（ubuntu-latest，.NET 8，构建脚本 `scripts/build_csharp.sh`）
+
+```bash
+bash scripts/build_csharp.sh       # dotnet build -c Release + dotnet run --no-build（Scaling Law 自检）
+```
+
+> 根目录 `Makefile` 提供统一入口：`make all` 依次执行 8 个 `scripts/build_<lang>.sh`，`make <lang>` 只跑一种语言。
 
 > 说明：所有 job **不检出 submodule**（`third_party/` 里的上游仓库只作阅读参考，不参与编译），
 > 因此 CI 速度不受上游仓库体积影响（最大的 `llm-foundry` 约 15 MB）。

@@ -6,7 +6,8 @@
 
 - `docs/`：每个环节的中文技术文档（核心要点、公式、踩坑、可操作入口）
 - `python/`：纯 NumPy / 标准库参考实现 + pytest 单元测试（梯度检查、数值等价性验证）
-- `cpp/`、`rust/`、`go/`、`typescript/`：同一批核心算法的多语言工程实现与测试
+- `cpp/`、`c/`、`rust/`、`go/`、`typescript/`、`java/`、`csharp/`：同一批核心算法的 7 种语言工程实现与测试
+- `scripts/build_<lang>.sh` 与 `Makefile`：统一构建脚本（`make all` / `make <lang>`）
 - `.github/workflows/`：GitHub Actions 自动编译 + 运行（CPU 任务全部启用；**需要 GPU 的任务已暂停**）
 - `third_party/`：7 个公开参考仓库作为 git submodule（见下方对照表）
 
@@ -14,11 +15,11 @@
 
 | 序号 | 环节 | 文档 | Python 参考实现 | 多语言实现 |
 | --- | --- | --- | --- | --- |
-| 1 | 分词器（Byte-level BPE） | [docs/01-tokenizer.md](docs/01-tokenizer.md) | `python/llm_stack/tokenizer.py` | `rust/src/lib.rs`（BPE tokenizer） |
+| 1 | 分词器（Byte-level BPE） | [docs/01-tokenizer.md](docs/01-tokenizer.md) | `python/llm_stack/tokenizer.py` | `rust/src/lib.rs`、`java/`（BPE tokenizer） |
 | 2 | Transformer（手写反向传播） | [docs/02-transformer.md](docs/02-transformer.md) | `python/llm_stack/transformer.py` | — |
-| 3 | FlashAttention（分块 + 在线 softmax） | [docs/03-flash-attention.md](docs/03-flash-attention.md) | `python/llm_stack/attention.py` | `cpp/`（CPU 参考实现；Triton/GPU 版已暂停） |
+| 3 | FlashAttention（分块 + 在线 softmax） | [docs/03-flash-attention.md](docs/03-flash-attention.md) | `python/llm_stack/attention.py` | `cpp/`、`c/`（CPU 参考实现；Triton/GPU 版已暂停） |
 | 4 | DDP（梯度 all-reduce） | [docs/04-ddp.md](docs/04-ddp.md) | `python/llm_stack/ddp.py` | — |
-| 5 | Scaling Law 拟合 | [docs/05-scaling-law.md](docs/05-scaling-law.md) | `python/llm_stack/scaling_law.py` | — |
+| 5 | Scaling Law 拟合 | [docs/05-scaling-law.md](docs/05-scaling-law.md) | `python/llm_stack/scaling_law.py` | `csharp/`（.NET 8 幂律拟合） |
 | 6 | 数据清洗（去重 / 脱敏） | [docs/06-data-cleaning.md](docs/06-data-cleaning.md) | `python/llm_stack/cleaning.py` | `go/cleaner`（Go） |
 | 7 | GRPO 对齐 | [docs/07-grpo.md](docs/07-grpo.md) | `python/llm_stack/grpo.py` | — |
 | 8 | 评测（可复现 / 可审计） | [docs/08-evaluation.md](docs/08-evaluation.md) | `python/llm_stack/evaluation.py` | `typescript/src/metrics.ts`（TypeScript） |
@@ -29,16 +30,22 @@
 
 ## 多语言工程与 CI
 
-| 语言 | 目录 | 实现内容 | 本地命令 | CI Job |
+统一构建脚本：`scripts/build_<lang>.sh`（`python / cpp / rust / go / typescript / c / java / csharp`），
+根目录 `Makefile` 提供 `make all` 与 `make <lang>` 入口：
+
+| 语言 | 目录 | 实现内容 | 构建脚本 | CI Job |
 | --- | --- | --- | --- | --- |
-| Python | `python/` | 8 大环节全部参考实现 + demo | `cd python && pip install -e ".[dev]" && pytest -q && python scripts/demo.py` | `python` |
-| C++17 | `cpp/` | FlashAttention CPU 分块/在线 softmax 实现 | `cmake -S cpp -B cpp/build && cmake --build cpp/build && ctest --test-dir cpp/build --output-on-failure` | `cpp` |
-| Rust | `rust/` | 字节级 BPE 分词器（零第三方依赖） | `cd rust && cargo test` | `rust` |
-| Go | `go/` | 数据清洗流水线（标准化 / 脱敏 / 精确+模糊去重） | `cd go && go vet ./... && go test ./... -v` | `go` |
-| TypeScript | `typescript/` | 评测指标（EM / token-F1 / ROUGE-L）+ 可复现报告 | `cd typescript && npm ci && npm run build && npm test` | `typescript` |
+| Python | `python/` | 8 大环节全部参考实现 + demo | `scripts/build_python.sh` | `python` |
+| C++17 | `cpp/` | FlashAttention CPU 分块/在线 softmax 实现（CMake） | `scripts/build_cpp.sh` | `cpp` |
+| Rust | `rust/` | 字节级 BPE 分词器（零第三方依赖，cargo） | `scripts/build_rust.sh` | `rust` |
+| Go | `go/` | 数据清洗流水线（标准化 / 脱敏 / 精确+模糊去重） | `scripts/build_go.sh` | `go` |
+| TypeScript | `typescript/` | 评测指标（EM / token-F1 / ROUGE-L）+ 可复现报告 | `scripts/build_typescript.sh` | `typescript` |
+| C99 | `c/` | FlashAttention CPU 参考实现（Makefile，零依赖） | `scripts/build_c.sh` | `c` |
+| Java 17 | `java/` | 字节级 BPE 分词器（Maven + JUnit 5） | `scripts/build_java.sh` | `java` |
+| C# (.NET 8) | `csharp/` | Scaling Law 幂律拟合 + 自检入口 | `scripts/build_csharp.sh` | `csharp` |
 
 工作流：
-- `.github/workflows/ci.yml`：push / PR / 手动触发，5 个语言 job 全部为 CPU 任务，必须全绿
+- `.github/workflows/ci.yml`：push / PR / 手动触发，8 个语言 job 全部为 CPU 任务，必须全绿
 - `.github/workflows/gpu-paused.yml`：需要 GPU 的任务（Triton FlashAttention、多卡 DDP、GRPO 训练、真实模型评测）**当前暂停**（所有 job `if: false`，仅保留 `workflow_dispatch` 入口，详见 docs/09）
 
 ## 参考仓库（git submodule）
@@ -63,7 +70,15 @@ git clone --recurse-submodules https://github.com/edidada/llm-stack-from-primiti
 git submodule update --init --recursive --depth 1
 ```
 
-## 快速开始（Python）
+## 快速开始（统一构建脚本）
+
+```bash
+make all                  # 依次执行 8 种语言的 scripts/build_<lang>.sh
+make java                 # 只跑某一种语言：python/cpp/rust/go/typescript/c/java/csharp
+make clean                # 清理各语言构建产物
+```
+
+只跑 Python：
 
 ```bash
 cd python

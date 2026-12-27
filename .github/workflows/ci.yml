@@ -101,3 +101,34 @@ jobs:
         run: npm run build
       - name: Test
         run: npm test
+
+  c:
+    name: C99 (Make + test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test (scripts/build_c.sh)
+        run: bash scripts/build_c.sh
+
+  java:
+    name: Java 17 (Maven + JUnit 5)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build and test (scripts/build_java.sh)
+        run: bash scripts/build_java.sh
+
+  csharp:
+    name: C# (.NET 8 build + run)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build and run (scripts/build_csharp.sh)
+        run: bash scripts/build_csharp.sh
