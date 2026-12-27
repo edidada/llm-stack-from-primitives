@@ -14,8 +14,9 @@
 ```bash
 pip install -e ".[dev]"            # numpy + pytest
 python -m compileall -q llm_stack scripts tests
-pytest -q                          # 64 个用例
+pytest -q                          # 82 个用例
 python scripts/demo.py             # 端到端冒烟：BPE -> MiniGPT 训练 -> evaluation_report.json
+python scripts/rag_agent_demo.py   # RAG + Agent 离线闭环：分块/混合检索/重排 -> 工具调用 -> rag_agent_report.json
 ```
 
 ### cpp（ubuntu-latest，g++ / CMake）
@@ -98,7 +99,7 @@ bash scripts/build_csharp.sh       # dotnet build -c Release + dotnet run --no-b
 
 ```bash
 # Python
-cd python && pip install -e ".[dev]" && pytest -q && python scripts/demo.py
+cd python && pip install -e ".[dev]" && pytest -q && python scripts/demo.py && python scripts/rag_agent_demo.py
 
 # C++
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build --parallel && ctest --test-dir cpp/build --output-on-failure

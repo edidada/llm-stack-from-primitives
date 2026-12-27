@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-stack-primitives"
 version = "0.1.0"
-description = "From-scratch LLM primitives in pure Python/NumPy: BPE, Transformer, FlashAttention, DDP, Scaling Law, cleaning, GRPO, evaluation"
+description = "From-scratch LLM primitives in pure Python/NumPy: BPE, Transformer, FlashAttention, DDP, Scaling Law, cleaning, GRPO, evaluation, RAG + Agent"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 

@@ -23,10 +23,12 @@
 | 6 | 数据清洗（去重 / 脱敏） | [docs/06-data-cleaning.md](docs/06-data-cleaning.md) | `python/llm_stack/cleaning.py` | `go/cleaner`（Go） |
 | 7 | GRPO 对齐 | [docs/07-grpo.md](docs/07-grpo.md) | `python/llm_stack/grpo.py` | — |
 | 8 | 评测（可复现 / 可审计） | [docs/08-evaluation.md](docs/08-evaluation.md) | `python/llm_stack/evaluation.py` | `typescript/src/metrics.ts`（TypeScript） |
+| 9 | 应用层：RAG + Agent（工具调用） | [docs/10-rag-agent.md](docs/10-rag-agent.md) | `python/llm_stack/rag_agent.py` | —（离线 `RuleBasedChatModel` 替身 + `OpenAIChatModel` 在线适配器） |
 
 其他文档：
 - [docs/00-overview.md](docs/00-overview.md)：总览、仓库结构、学习顺序、submodule 对照表
 - [docs/09-ci-and-gpu-paused.md](docs/09-ci-and-gpu-paused.md)：CI 工作流说明与「GPU 任务暂停」清单
+- [docs/10-rag-agent.md](docs/10-rag-agent.md)：RAG（分块 / Embedding / 混合检索 / 重排 / 证据 Prompt）+ Agent（工具注册 / tool_calls / 回灌 / max_steps 刹车）
 
 ## 多语言工程与 CI
 
@@ -83,8 +85,9 @@ make clean                # 清理各语言构建产物
 ```bash
 cd python
 python -m pip install -e ".[dev]"
-pytest -q                 # 64 个用例：梯度检查、FlashAttention 与朴素实现数值等价、ring all-reduce 等
+pytest -q                 # 82 个用例：梯度检查、FlashAttention 与朴素实现数值等价、ring all-reduce、RAG/Agent 等
 python scripts/demo.py    # BPE -> MiniGPT 训练 -> 评测报告（CPU 几秒完成）
+python scripts/rag_agent_demo.py   # RAG（分块/混合检索/重排） + Agent 工具调用离线闭环，产出 artifacts/rag_agent_report.json
 ```
 
 ## License

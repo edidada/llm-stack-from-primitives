@@ -22,6 +22,7 @@
 | 06 数据清洗 | 预训练数据怎么洗？ | 去重（精确+模糊 0.8-0.85）+ 质量过滤 + PII 脱敏 + 格式标准化，JSONL 流式处理 | [06-data-cleaning.md](06-data-cleaning.md) |
 | 07 GRPO | 如何做 RL 对齐？ | 不训练 critic，组内奖励归一化得到优势，裁剪代理目标 + k3 KL | [07-grpo.md](07-grpo.md) |
 | 08 评测 | 如何证明模型变好了？ | 推理与评测解耦、配置驱动、全量记录 config/seed/指标 | [08-evaluation.md](08-evaluation.md) |
+| 10 RAG + Agent（应用层） | 如何把模型接到知识库与外部工具？ | 分块+Embedding+混合检索+重排拼证据 Prompt；工具注册→tool_calls→执行→回灌，max_steps 刹车 | [10-rag-agent.md](10-rag-agent.md) |
 
 ## 2. 建议的学习顺序
 
@@ -39,11 +40,12 @@
 
 ```
 llm-stack-from-primitives/
-├── docs/                         # 本目录：8 个专题 + 总览 + CI 说明
+├── docs/                         # 本目录：8 个专题 + RAG/Agent 应用层 + 总览 + CI 说明
 ├── python/                       # 参考实现（纯 NumPy/标准库）与 pytest
-│   ├── llm_stack/                # tokenizer / attention / transformer / ddp / scaling_law / cleaning / grpo / evaluation
+│   ├── llm_stack/                # tokenizer / attention / transformer / ddp / scaling_law / cleaning / grpo / evaluation / rag_agent
 │   ├── scripts/demo.py           # 端到端冒烟：BPE -> 训练 -> 评测
-│   └── tests/                    # 64 个单元测试
+│   ├── scripts/rag_agent_demo.py # RAG + Agent 离线闭环：分块 -> 混合检索+重排 -> 工具调用 -> 报告
+│   └── tests/                    # 82 个单元测试
 ├── cpp/                          # FlashAttention CPU 参考实现（CMake + CTest）
 ├── c/                            # FlashAttention CPU 参考实现（C99 + Makefile，零依赖）
 ├── rust/                         # 字节级 BPE 分词器（cargo test）
