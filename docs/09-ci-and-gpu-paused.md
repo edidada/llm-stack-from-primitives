@@ -41,12 +41,12 @@ go build ./...
 go test ./... -v
 ```
 
-### typescript（ubuntu-latest，Node 20）
+### typescript（ubuntu-latest，Node 22）
 
 ```bash
 npm ci
 npm run build                      # tsc 编译 src/ 与 test/ 到 dist/
-npm test                           # node --test "dist/test/*.test.js"
+npm test                           # node --test dist/test/metrics.test.js
 ```
 
 > 说明：所有 job **不检出 submodule**（`third_party/` 里的上游仓库只作阅读参考，不参与编译），
