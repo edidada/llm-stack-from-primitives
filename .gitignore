@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+python/artifacts/
+
+# C++
+cpp/build/
+
+# Rust
+rust/target/
+
+# Go
+go/bin/
+*.test
+*.out
+
+# TypeScript / Node
+typescript/node_modules/
+typescript/dist/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

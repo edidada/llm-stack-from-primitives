@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-stack-primitives"
+version = "0.1.0"
+description = "From-scratch LLM primitives in pure Python/NumPy: BPE, Transformer, FlashAttention, DDP, Scaling Law, cleaning, GRPO, evaluation"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+include = ["llm_stack*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

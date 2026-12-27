@@ -1,0 +1,62 @@
+name: GPU (paused)
+
+# 需要 GPU 的任务暂时停用（详见 docs/09-ci-and-gpu-paused.md）。
+#
+# 暂停原因：GitHub 托管 runner (ubuntu-latest) 没有 GPU，以下 job 依赖 CUDA / Triton / NCCL / 多卡。
+# 当前状态：
+#   - 不随 push / pull_request 触发，仅保留 workflow_dispatch 手动入口
+#   - 每个 job 都带 `if: false`，即使手动触发也会被跳过（不会失败，也不会占用 runner）
+# 恢复方式：接入自托管 GPU runner 后，将 `if: false` 改为实际条件并调整 runs-on 标签。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  triton-flash-attention:
+    name: "[paused] Triton / CUDA FlashAttention kernel"
+    if: false
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Triton FlashAttention (Stage 2/3)
+        run: |
+          echo "paused: requires NVIDIA GPU + CUDA + Triton"
+          python -c "import torch; print(torch.cuda.is_available())"
+
+  multigpu-ddp:
+    name: "[paused] Multi-GPU DDP training (torchrun)"
+    if: false
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: DDP training
+        run: |
+          echo "paused: requires >=2 GPUs (NCCL) or multi-process Gloo"
+          torchrun --nproc_per_node=2 python -m llm_stack.ddp
+
+  grpo-training:
+    name: "[paused] GRPO training (TRL / Unsloth + LoRA)"
+    if: false
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: GRPO training
+        run: |
+          echo "paused: requires >=1 GPU (24GB class) for small-model GRPO"
+
+  real-model-eval:
+    name: "[paused] Real LLM inference + evaluation"
+    if: false
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Evaluate real model
+        run: |
+          echo "paused: requires GPU (or quantized CPU inference) for a real LLM checkpoint"

@@ -1,0 +1,21 @@
+[submodule "third_party/llm-from-scratch"]
+	path = third_party/llm-from-scratch
+	url = https://github.com/tao-hpu/llm-from-scratch.git
+[submodule "third_party/MiniDDP-from-Scratch"]
+	path = third_party/MiniDDP-from-Scratch
+	url = https://github.com/Pearblossom-M/MiniDDP-from-Scratch.git
+[submodule "third_party/grpo-from-scratch"]
+	path = third_party/grpo-from-scratch
+	url = https://github.com/upul/grpo-from-scratch.git
+[submodule "third_party/Reimplementation_flash-attention-from-scratch"]
+	path = third_party/Reimplementation_flash-attention-from-scratch
+	url = https://github.com/kalyani-25/Reimplementation_flash-attention-from-scratch.git
+[submodule "third_party/Domain-Specific-BPE-Tokenizer"]
+	path = third_party/Domain-Specific-BPE-Tokenizer
+	url = https://github.com/adithya-prabhu-22/Domain-Specific-BPE-Tokenizer.git
+[submodule "third_party/modern-llm-notebook"]
+	path = third_party/modern-llm-notebook
+	url = https://github.com/paperwave/modern-llm-notebook.git
+[submodule "third_party/llm-foundry"]
+	path = third_party/llm-foundry
+	url = https://github.com/aaronzhfeng/llm-foundry.git
