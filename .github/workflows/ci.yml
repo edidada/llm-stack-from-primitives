@@ -38,7 +38,7 @@ jobs:
         run: pytest -q
       - name: Run end-to-end demo (BPE -> MiniGPT -> eval report)
         run: python scripts/demo.py --out-dir artifacts
-      - name: Run RAG + Agent demo (offline: chunk/embed/hybrid+rerank -> tool-calling loop)
+      - name: Run RAG + Agent demo (offline mode, chunk/embed/hybrid+rerank -> tool-calling loop)
         run: python scripts/rag_agent_demo.py --mode offline --out-dir artifacts
 
   cpp:
