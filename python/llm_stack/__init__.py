@@ -12,6 +12,8 @@ from .grpo import (
     k3_kl,
     train_bandit_grpo,
 )
+from .dify_client import DifyClient, DifyError
+from .mcp_stdio import McpServer, McpStdioClient, serve_stdio
 from .rag_agent import (
     AgentLoop,
     AgentResult,
@@ -44,11 +46,15 @@ __all__ = [
     "AgentResult",
     "AgentStep",
     "ByteBPETokenizer",
+    "DifyClient",
+    "DifyError",
     "Document",
     "EvalConfig",
     "GPTConfig",
     "IndexedChunk",
     "KnowledgeBase",
+    "McpServer",
+    "McpStdioClient",
     "MiniGPT",
     "ModelReply",
     "OpenAIChatModel",
@@ -64,6 +70,7 @@ __all__ = [
     "embed_text",
     "lexical_rerank_score",
     "reciprocal_rank_fusion",
+    "serve_stdio",
     "tokenize",
     "clipped_surrogate_objective",
     "cross_entropy",

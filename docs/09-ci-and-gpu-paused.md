@@ -4,7 +4,7 @@
 
 | 工作流文件 | 触发方式 | 内容 | 状态 |
 | --- | --- | --- | --- |
-| `.github/workflows/ci.yml` | `push`（main）/ `pull_request` / `workflow_dispatch` | `python`、`cpp`、`rust`、`go`、`typescript`、`c`、`java`、`csharp` 8 个 CPU job | **全部启用，须全绿** |
+| `.github/workflows/ci.yml` | `push`（main）/ `pull_request` / `workflow_dispatch` | `python`、`cpp`、`rust`、`go`、`typescript`、`c`、`java`、`csharp`、`langchain` 9 个 CPU job | **全部启用，须全绿** |
 | `.github/workflows/rag-live.yml` | 仅 `workflow_dispatch` | `rag-live`：真实模型（OpenAI 兼容接口）跑 RAG + Agent `--mode live` | 需配置 Secret `OPENAI_API_KEY`；未配置时自动跳过 |
 | `.github/workflows/gpu-paused.yml` | 仅 `workflow_dispatch` | `triton-flash-attention`、`multigpu-ddp`、`grpo-training`、`real-model-eval` 4 个 GPU job | **已暂停（`if: false`）** |
 
@@ -15,9 +15,17 @@
 ```bash
 pip install -e ".[dev]"            # numpy + pytest
 python -m compileall -q llm_stack scripts tests
-pytest -q                          # 86 个用例
+pytest -q                          # 98 个用例（含 Dify 客户端 / MCP 协议 / MCP stdio 子进程往返）
 python scripts/demo.py             # 端到端冒烟：BPE -> MiniGPT 训练 -> evaluation_report.json
 python scripts/rag_agent_demo.py --mode offline   # RAG + Agent 离线闭环：分块/混合检索/重排 -> 工具调用 -> rag_agent_report.json
+```
+
+### langchain（ubuntu-latest，Python 3.11 + langgraph）
+
+```bash
+pip install -e ".[dev]" "langgraph>=0.2"
+python scripts/langgraph_demo.py --out-dir artifacts         # 状态机：plan -> weather(条件边) -> retrieve -> answer
+printf '%s\n' '<initialize>' '<tools/list>' '<tools/call>' | python scripts/mcp_rag_server.py   # MCP stdio 冒烟
 ```
 
 ### rag-live（ubuntu-latest，Python 3.11 + openai SDK，`workflow_dispatch`）
@@ -111,6 +119,9 @@ bash scripts/build_csharp.sh       # dotnet build -c Release + dotnet run --no-b
 ```bash
 # Python
 cd python && pip install -e ".[dev]" && pytest -q && python scripts/demo.py && python scripts/rag_agent_demo.py --mode offline
+
+# LangGraph + MCP（离线）
+cd python && pip install "langgraph>=0.2" && python scripts/langgraph_demo.py
 
 # C++
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build --parallel && ctest --test-dir cpp/build --output-on-failure

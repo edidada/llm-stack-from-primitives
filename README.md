@@ -24,11 +24,13 @@
 | 7 | GRPO 对齐 | [docs/07-grpo.md](docs/07-grpo.md) | `python/llm_stack/grpo.py` | — |
 | 8 | 评测（可复现 / 可审计） | [docs/08-evaluation.md](docs/08-evaluation.md) | `python/llm_stack/evaluation.py` | `typescript/src/metrics.ts`（TypeScript） |
 | 9 | 应用层：RAG + Agent（工具调用） | [docs/10-rag-agent.md](docs/10-rag-agent.md) | `python/llm_stack/rag_agent.py` | —（真实模型 `OpenAIChatModel` / `OpenAIEmbedder` + 离线 `RuleBasedChatModel` 替身） |
+| 10 | 应用层生态：Dify / LangChain(LangGraph) / MCP | [docs/11-dify-langchain-mcp.md](docs/11-dify-langchain-mcp.md) | `python/llm_stack/dify_client.py`、`mcp_stdio.py` | `scripts/langgraph_demo.py`、`scripts/mcp_rag_server.py` |
 
 其他文档：
 - [docs/00-overview.md](docs/00-overview.md)：总览、仓库结构、学习顺序、submodule 对照表
 - [docs/09-ci-and-gpu-paused.md](docs/09-ci-and-gpu-paused.md)：CI 工作流说明与「GPU 任务暂停」清单
 - [docs/10-rag-agent.md](docs/10-rag-agent.md)：RAG（分块 / Embedding / 混合检索 / 重排 / 证据 Prompt）+ Agent（工具注册 / tool_calls / 回灌 / max_steps 刹车）
+- [docs/11-dify-langchain-mcp.md](docs/11-dify-langchain-mcp.md)：Dify 知识库/工作流与 API、LangGraph 状态机编排、MCP stdio 协议实现与接入
 
 ## 多语言工程与 CI
 
@@ -45,9 +47,10 @@
 | C99 | `c/` | FlashAttention CPU 参考实现（Makefile，零依赖） | `scripts/build_c.sh` | `c` |
 | Java 17 | `java/` | 字节级 BPE 分词器（Maven + JUnit 5） | `scripts/build_java.sh` | `java` |
 | C# (.NET 8) | `csharp/` | Scaling Law 幂律拟合 + 自检入口 | `scripts/build_csharp.sh` | `csharp` |
+| Python 编排 | `python/` | LangGraph 状态机（plan → weather(条件) → retrieve → answer）+ MCP stdio server 冒烟 | —（`pip install "langgraph>=0.2"`） | `langchain` |
 
 工作流：
-- `.github/workflows/ci.yml`：push / PR / 手动触发，8 个语言 job 全部为 CPU 任务，必须全绿
+- `.github/workflows/ci.yml`：push / PR / 手动触发，8 个语言 job + 1 个 `langchain` 编排 job，全部为 CPU 任务，必须全绿
 - `.github/workflows/rag-live.yml`：手动触发，用仓库 Secret `OPENAI_API_KEY`（+ 可选 Variable `OPENAI_BASE_URL`）跑真实模型的 RAG + Agent 闭环（`--mode live`）；未配置 Secret 时自动跳过
 - `.github/workflows/gpu-paused.yml`：需要 GPU 的任务（Triton FlashAttention、多卡 DDP、GRPO 训练、真实模型评测）**当前暂停**（所有 job `if: false`，仅保留 `workflow_dispatch` 入口，详见 docs/09）
 
@@ -86,7 +89,7 @@ make clean                # 清理各语言构建产物
 ```bash
 cd python
 python -m pip install -e ".[dev]"
-pytest -q                 # 86 个用例：梯度检查、FlashAttention 与朴素实现数值等价、ring all-reduce、RAG/Agent 等
+pytest -q                 # 98 个用例：8 大环节 + RAG/Agent + Dify 客户端 + MCP 协议等
 python scripts/demo.py    # BPE -> MiniGPT 训练 -> 评测报告（CPU 几秒完成）
 python scripts/rag_agent_demo.py --mode offline   # RAG（分块/混合检索/重排） + Agent 工具调用离线闭环
 OPENAI_API_KEY=... OPENAI_MODEL=... python scripts/rag_agent_demo.py --mode live   # 真实模型闭环（OpenAI 兼容接口）
