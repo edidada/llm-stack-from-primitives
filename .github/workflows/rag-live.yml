@@ -27,7 +27,7 @@ jobs:
     name: RAG + Agent (real model)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check API key secret
         id: keycheck
         env:
@@ -39,7 +39,7 @@ jobs:
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.keycheck.outputs.ready == 'true'
         with:
           python-version: "3.11"
@@ -61,7 +61,7 @@ jobs:
         run: python scripts/rag_agent_demo.py --mode live --out-dir artifacts
       - name: Upload report
         if: steps.keycheck.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rag-live-report
           path: python/artifacts/rag_agent_report.json

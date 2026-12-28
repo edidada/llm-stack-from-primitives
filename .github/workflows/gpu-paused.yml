@@ -21,7 +21,7 @@ jobs:
     runs-on: [self-hosted, gpu]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Triton FlashAttention (Stage 2/3)
         run: |
           echo "paused: requires NVIDIA GPU + CUDA + Triton"
@@ -33,7 +33,7 @@ jobs:
     runs-on: [self-hosted, gpu]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: DDP training
         run: |
           echo "paused: requires >=2 GPUs (NCCL) or multi-process Gloo"
@@ -45,7 +45,7 @@ jobs:
     runs-on: [self-hosted, gpu]
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: GRPO training
         run: |
           echo "paused: requires >=1 GPU (24GB class) for small-model GRPO"
@@ -56,7 +56,7 @@ jobs:
     runs-on: [self-hosted, gpu]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Evaluate real model
         run: |
           echo "paused: requires GPU (or quantized CPU inference) for a real LLM checkpoint"
