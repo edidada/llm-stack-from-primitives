@@ -15,8 +15,10 @@
         4. 回灌生成: 工具结果以 role=tool 消息追加，模型给出最终答案；max_steps 为“刹车”
 
 离线与在线:
-    - RuleBasedChatModel: 确定性的离线替身，按关键词决定调用哪些工具，再依据结果拼装结论；CI 与单测使用
-    - OpenAIChatModel:   在线适配器（OpenAI 兼容接口：OpenAI / DeepSeek / 通义千问等），需要 openai 包与 API Key
+    - RuleBasedChatModel: 确定性离线替身（无外网 / 无 API Key 时冒烟与单测使用）
+    - OpenAIChatModel:    真实模型适配器（OpenAI 兼容 chat.completions，支持 tool calling）
+    - OpenAIEmbedder:     真实 Embedding 适配器（OpenAI 兼容 /embeddings），传给 KnowledgeBase(embed_fn=...)
+    scripts/rag_agent_demo.py --mode live 走真实模型；--mode offline 走离线替身（CI 默认）
 """
 
 from __future__ import annotations
@@ -296,11 +298,23 @@ def build_rag_prompt(
 
 
 class KnowledgeBase:
-    """一站式 RAG 知识库：存（分块 + Embedding + BM25）与查（混合检索 + 重排）。"""
+    """一站式 RAG 知识库：存（分块 + Embedding + BM25）与查（混合检索 + 重排）。
 
-    def __init__(self, embed_dim: int = 256, chunk_size: int = 120, overlap: int = 24) -> None:
-        if embed_dim <= 0:
+    embed_fn 可替换为真实 Embedding 模型（如 OpenAIEmbedder / bge-m3）；
+    不传则使用离线的特征哈希 embed_text。
+    """
+
+    def __init__(
+        self,
+        embed_dim: int | None = None,
+        chunk_size: int = 120,
+        overlap: int = 24,
+        embed_fn: Callable[[str], Sequence[float]] | None = None,
+    ) -> None:
+        if embed_dim is not None and embed_dim <= 0:
             raise ValueError("embed_dim must be positive")
+        if embed_fn is None and embed_dim is None:
+            embed_dim = 256
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         if overlap < 0 or overlap >= chunk_size:
@@ -308,11 +322,24 @@ class KnowledgeBase:
         self.embed_dim = embed_dim
         self.chunk_size = chunk_size
         self.overlap = overlap
+        self.embed_fn = embed_fn
         self.vector_store = VectorStore()
         self.bm25 = BM25Index()
 
     def __len__(self) -> int:
         return len(self.vector_store)
+
+    def _embed(self, text: str) -> list[float]:
+        if self.embed_fn is None:
+            return embed_text(text, self.embed_dim or 256)
+        vec = [float(v) for v in self.embed_fn(text)]
+        if not vec:
+            raise ValueError("embed_fn returned an empty vector")
+        if self.embed_dim is None:
+            self.embed_dim = len(vec)
+        elif len(vec) != self.embed_dim:
+            raise ValueError(f"embedding dim mismatch: expected {self.embed_dim}, got {len(vec)}")
+        return vec
 
     def add_document(self, doc: Document) -> int:
         pieces = chunk_text(doc.text, self.chunk_size, self.overlap)
@@ -324,7 +351,7 @@ class KnowledgeBase:
                 start=start,
                 end=end,
                 metadata=dict(doc.metadata),
-                embedding=embed_text(piece, self.embed_dim),
+                embedding=self._embed(piece),
                 tokens=tokenize(piece),
             )
             for i, (start, end, piece) in enumerate(pieces)
@@ -350,7 +377,7 @@ class KnowledgeBase:
         if len(self.vector_store) == 0:
             return []
         k = max(candidate_k, top_k)
-        q_emb = embed_text(query, self.embed_dim)
+        q_emb = self._embed(query)
         vector_hits = self.vector_store.search(q_emb, top_k=k)
         if use_hybrid:
             keyword_hits = self.bm25.search(query, top_k=k)
@@ -515,21 +542,58 @@ class RuleBasedChatModel:
         return "\n".join(lines)
 
 
-class OpenAIChatModel:
-    """在线适配器：OpenAI 兼容接口（OpenAI / DeepSeek / 通义千问等）。
+def _parse_extra_headers(raw: str | None) -> dict[str, str]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("OPENAI_EXTRA_HEADERS must be a JSON object string") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("OPENAI_EXTRA_HEADERS must be a JSON object string")
+    return {str(k): str(v) for k, v in parsed.items()}
 
-    需要 `pip install openai` 并配置环境变量 OPENAI_API_KEY（可选 OPENAI_BASE_URL、OPENAI_MODEL）。
-    CI 不访问外网，此适配器只作为可选入口，不在单元测试中发起网络请求。
+
+def _build_openai_client(
+    api_key: str, base_url: str | None, extra_headers: dict[str, str] | None
+) -> Any:
+    if not api_key:
+        raise ValueError("api_key must not be empty")
+    try:
+        from openai import OpenAI  # type: ignore[import-not-found]
+    except ImportError as exc:  # pragma: no cover - CI 未安装 openai
+        raise RuntimeError("pip install openai to use real model adapters") from exc
+    kwargs: dict[str, Any] = {"api_key": api_key}
+    if base_url:
+        kwargs["base_url"] = base_url
+    if extra_headers:
+        kwargs["default_headers"] = dict(extra_headers)
+    return OpenAI(**kwargs)
+
+
+class OpenAIChatModel:
+    """真实模型适配器：OpenAI 兼容 chat.completions 接口（OpenAI / DeepSeek / 通义千问 / 模型网关等）。
+
+    需要 `pip install openai` 并配置环境变量：
+        OPENAI_API_KEY        必填
+        OPENAI_BASE_URL       选填，默认官方 https://api.openai.com/v1
+        OPENAI_MODEL          选填，默认 gpt-4o-mini
+        OPENAI_EXTRA_HEADERS  选填，JSON 对象字符串，附加到每个请求的 HTTP 头
+    单元测试通过 client=... 注入假客户端，不发起网络请求。
     """
 
-    def __init__(self, api_key: str, base_url: str | None = None, model: str = "deepseek-chat") -> None:
-        if not api_key:
-            raise ValueError("api_key must not be empty")
-        try:
-            from openai import OpenAI  # type: ignore[import-not-found]
-        except ImportError as exc:  # pragma: no cover - CI 未安装 openai
-            raise RuntimeError("pip install openai to use OpenAIChatModel") from exc
-        self._client = OpenAI(api_key=api_key, base_url=base_url)
+    def __init__(
+        self,
+        api_key: str = "",
+        base_url: str | None = None,
+        model: str = "gpt-4o-mini",
+        extra_headers: dict[str, str] | None = None,
+        client: Any | None = None,
+    ) -> None:
+        if client is not None:
+            self._client = client
+        else:
+            self._client = _build_openai_client(api_key, base_url, extra_headers)
         self.model = model
 
     @classmethod
@@ -537,7 +601,8 @@ class OpenAIChatModel:
         return cls(
             api_key=os.environ.get("OPENAI_API_KEY", ""),
             base_url=os.environ.get("OPENAI_BASE_URL") or None,
-            model=os.environ.get("OPENAI_MODEL", "deepseek-chat"),
+            model=os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
+            extra_headers=_parse_extra_headers(os.environ.get("OPENAI_EXTRA_HEADERS")),
         )
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> ModelReply:
@@ -556,6 +621,52 @@ class OpenAIChatModel:
                 args = {}
             calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
         return ModelReply(content=msg.content, tool_calls=calls)
+
+
+class OpenAIEmbedder:
+    """真实 Embedding 适配器：OpenAI 兼容 /embeddings 接口（text-embedding-3-small / bge-m3 等）。
+
+    环境变量：OPENAI_API_KEY、OPENAI_BASE_URL、OPENAI_EMBEDDING_MODEL、OPENAI_EXTRA_HEADERS。
+    输出做 L2 归一化并带文本级缓存。单元测试通过 client=... 注入假客户端。
+    """
+
+    def __init__(
+        self,
+        api_key: str = "",
+        base_url: str | None = None,
+        model: str = "text-embedding-3-small",
+        extra_headers: dict[str, str] | None = None,
+        client: Any | None = None,
+    ) -> None:
+        if client is not None:
+            self._client = client
+        else:
+            self._client = _build_openai_client(api_key, base_url, extra_headers)
+        self.model = model
+        self._cache: dict[str, list[float]] = {}
+
+    @classmethod
+    def from_env(cls) -> "OpenAIEmbedder":
+        return cls(
+            api_key=os.environ.get("OPENAI_API_KEY", ""),
+            base_url=os.environ.get("OPENAI_BASE_URL") or None,
+            model=os.environ.get("OPENAI_EMBEDDING_MODEL") or "text-embedding-3-small",
+            extra_headers=_parse_extra_headers(os.environ.get("OPENAI_EXTRA_HEADERS")),
+        )
+
+    def embed(self, text: str) -> list[float]:
+        if text in self._cache:
+            return self._cache[text]
+        resp = self._client.embeddings.create(model=self.model, input=text)
+        vec = [float(v) for v in resp.data[0].embedding]
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm > 0.0:
+            vec = [v / norm for v in vec]
+        self._cache[text] = vec
+        return vec
+
+    def __call__(self, text: str) -> list[float]:
+        return self.embed(text)
 
 
 @dataclass

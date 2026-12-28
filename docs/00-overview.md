@@ -44,8 +44,8 @@ llm-stack-from-primitives/
 ├── python/                       # 参考实现（纯 NumPy/标准库）与 pytest
 │   ├── llm_stack/                # tokenizer / attention / transformer / ddp / scaling_law / cleaning / grpo / evaluation / rag_agent
 │   ├── scripts/demo.py           # 端到端冒烟：BPE -> 训练 -> 评测
-│   ├── scripts/rag_agent_demo.py # RAG + Agent 离线闭环：分块 -> 混合检索+重排 -> 工具调用 -> 报告
-│   └── tests/                    # 82 个单元测试
+│   ├── scripts/rag_agent_demo.py # RAG + Agent 闭环（--mode offline 离线替身 / --mode live 真实模型）
+│   └── tests/                    # 86 个单元测试
 ├── cpp/                          # FlashAttention CPU 参考实现（CMake + CTest）
 ├── c/                            # FlashAttention CPU 参考实现（C99 + Makefile，零依赖）
 ├── rust/                         # 字节级 BPE 分词器（cargo test）

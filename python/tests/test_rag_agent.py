@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from llm_stack.rag_agent import (
@@ -6,6 +8,7 @@ from llm_stack.rag_agent import (
     KnowledgeBase,
     ModelReply,
     OpenAIChatModel,
+    OpenAIEmbedder,
     RuleBasedChatModel,
     ToolCall,
     ToolRegistry,
@@ -300,3 +303,86 @@ def test_rule_based_model_without_weather_does_not_guess():
 def test_openai_adapter_rejects_empty_key():
     with pytest.raises(ValueError):
         OpenAIChatModel(api_key="")
+
+
+# ----------------------------- 真实模型适配器（注入假客户端，不联网） -----------------------------
+
+
+class _FakeEmbeddingsClient:
+    """模拟 openai SDK 的 embeddings.create，不发起网络请求。"""
+
+    def __init__(self):
+        self.calls = []
+        self.embeddings = SimpleNamespace(create=self._create)
+
+    def _create(self, model, input):
+        self.calls.append((model, input))
+        vec = [1.0, 0.2] if ("除草剂" in input or "小麦" in input) else [0.1, 1.0]
+        return SimpleNamespace(data=[SimpleNamespace(embedding=vec)])
+
+
+class _FakeChatClient:
+    """模拟 openai SDK 的 chat.completions.create。"""
+
+    def __init__(self, message):
+        self.kwargs = None
+        self._message = message
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        self.kwargs = kwargs
+        return SimpleNamespace(choices=[SimpleNamespace(message=self._message)])
+
+
+def test_openai_embedder_normalizes_and_caches():
+    client = _FakeEmbeddingsClient()
+    emb = OpenAIEmbedder(client=client, model="text-embedding-3-small")
+    v1 = emb.embed("小麦除草剂")
+    v2 = emb.embed("小麦除草剂")
+    assert v1 == v2 and len(client.calls) == 1  # 第二次命中缓存
+    assert sum(x * x for x in v1) == pytest.approx(1.0)
+    v3 = emb("银行理财")
+    assert cosine_similarity(v1, v3) < 0.9
+    with pytest.raises(ValueError):
+        OpenAIEmbedder(api_key="")
+
+
+def test_knowledge_base_with_custom_embed_fn():
+    client = _FakeEmbeddingsClient()
+    embedder = OpenAIEmbedder(client=client)
+    kb = KnowledgeBase(chunk_size=60, overlap=10, embed_fn=embedder.embed)
+    kb.add_documents(DOCS)
+    assert kb.embed_dim == 2  # 由真实 Embedding 维度自动推断
+    hits = kb.retrieve("小麦除草剂", top_k=2, use_hybrid=False, use_rerank=False)
+    assert hits[0].chunk.doc_id == "agri-spray"
+    with pytest.raises(ValueError):
+        KnowledgeBase(embed_dim=3, embed_fn=embedder.embed).add_document(DOCS[0])
+
+
+def test_openai_chat_model_converts_tool_calls():
+    msg = SimpleNamespace(
+        content=None,
+        tool_calls=[
+            SimpleNamespace(
+                id="call_9", function=SimpleNamespace(name="get_weather", arguments='{"city": "合肥"}')
+            )
+        ],
+    )
+    client = _FakeChatClient(msg)
+    model = OpenAIChatModel(client=client, model="gpt-test")
+    tools = [{"type": "function", "function": {"name": "get_weather", "description": "d", "parameters": WEATHER_PARAMS}}]
+    reply = model.chat([{"role": "user", "content": "合肥天气"}], tools=tools)
+    assert reply.content is None and len(reply.tool_calls) == 1
+    tc = reply.tool_calls[0]
+    assert (tc.id, tc.name, tc.arguments) == ("call_9", "get_weather", {"city": "合肥"})
+    assert client.kwargs["model"] == "gpt-test" and client.kwargs["tools"] == tools
+
+
+def test_openai_chat_model_handles_bad_arguments_json():
+    msg = SimpleNamespace(
+        content="hello",
+        tool_calls=[SimpleNamespace(id="c1", function=SimpleNamespace(name="get_weather", arguments="not json"))],
+    )
+    model = OpenAIChatModel(client=_FakeChatClient(msg))
+    reply = model.chat([{"role": "user", "content": "x"}])
+    assert reply.content == "hello" and reply.tool_calls[0].arguments == {}

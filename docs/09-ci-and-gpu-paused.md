@@ -5,6 +5,7 @@
 | 工作流文件 | 触发方式 | 内容 | 状态 |
 | --- | --- | --- | --- |
 | `.github/workflows/ci.yml` | `push`（main）/ `pull_request` / `workflow_dispatch` | `python`、`cpp`、`rust`、`go`、`typescript`、`c`、`java`、`csharp` 8 个 CPU job | **全部启用，须全绿** |
+| `.github/workflows/rag-live.yml` | 仅 `workflow_dispatch` | `rag-live`：真实模型（OpenAI 兼容接口）跑 RAG + Agent `--mode live` | 需配置 Secret `OPENAI_API_KEY`；未配置时自动跳过 |
 | `.github/workflows/gpu-paused.yml` | 仅 `workflow_dispatch` | `triton-flash-attention`、`multigpu-ddp`、`grpo-training`、`real-model-eval` 4 个 GPU job | **已暂停（`if: false`）** |
 
 ## 2. ci.yml 各 job 做什么
@@ -14,10 +15,20 @@
 ```bash
 pip install -e ".[dev]"            # numpy + pytest
 python -m compileall -q llm_stack scripts tests
-pytest -q                          # 82 个用例
+pytest -q                          # 86 个用例
 python scripts/demo.py             # 端到端冒烟：BPE -> MiniGPT 训练 -> evaluation_report.json
-python scripts/rag_agent_demo.py   # RAG + Agent 离线闭环：分块/混合检索/重排 -> 工具调用 -> rag_agent_report.json
+python scripts/rag_agent_demo.py --mode offline   # RAG + Agent 离线闭环：分块/混合检索/重排 -> 工具调用 -> rag_agent_report.json
 ```
+
+### rag-live（ubuntu-latest，Python 3.11 + openai SDK，`workflow_dispatch`）
+
+```bash
+pip install -e ".[dev]" openai
+python scripts/rag_agent_demo.py --mode live --out-dir artifacts   # 真实模型：OpenAIChatModel + tool calling
+```
+
+- Secret：`OPENAI_API_KEY`；Variable：`OPENAI_BASE_URL`、`OPENAI_EXTRA_HEADERS`（可选）；输入：`model`、`embedding_model`（留空=检索仍用特征哈希）
+- 未配置 `OPENAI_API_KEY` 时 job 跳过并输出 notice，不报错；`rag_agent_report.json` 通过 artifact 上传
 
 ### cpp（ubuntu-latest，g++ / CMake）
 
@@ -99,7 +110,7 @@ bash scripts/build_csharp.sh       # dotnet build -c Release + dotnet run --no-b
 
 ```bash
 # Python
-cd python && pip install -e ".[dev]" && pytest -q && python scripts/demo.py && python scripts/rag_agent_demo.py
+cd python && pip install -e ".[dev]" && pytest -q && python scripts/demo.py && python scripts/rag_agent_demo.py --mode offline
 
 # C++
 cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build --parallel && ctest --test-dir cpp/build --output-on-failure

@@ -23,7 +23,7 @@
 | 6 | 数据清洗（去重 / 脱敏） | [docs/06-data-cleaning.md](docs/06-data-cleaning.md) | `python/llm_stack/cleaning.py` | `go/cleaner`（Go） |
 | 7 | GRPO 对齐 | [docs/07-grpo.md](docs/07-grpo.md) | `python/llm_stack/grpo.py` | — |
 | 8 | 评测（可复现 / 可审计） | [docs/08-evaluation.md](docs/08-evaluation.md) | `python/llm_stack/evaluation.py` | `typescript/src/metrics.ts`（TypeScript） |
-| 9 | 应用层：RAG + Agent（工具调用） | [docs/10-rag-agent.md](docs/10-rag-agent.md) | `python/llm_stack/rag_agent.py` | —（离线 `RuleBasedChatModel` 替身 + `OpenAIChatModel` 在线适配器） |
+| 9 | 应用层：RAG + Agent（工具调用） | [docs/10-rag-agent.md](docs/10-rag-agent.md) | `python/llm_stack/rag_agent.py` | —（真实模型 `OpenAIChatModel` / `OpenAIEmbedder` + 离线 `RuleBasedChatModel` 替身） |
 
 其他文档：
 - [docs/00-overview.md](docs/00-overview.md)：总览、仓库结构、学习顺序、submodule 对照表
@@ -48,6 +48,7 @@
 
 工作流：
 - `.github/workflows/ci.yml`：push / PR / 手动触发，8 个语言 job 全部为 CPU 任务，必须全绿
+- `.github/workflows/rag-live.yml`：手动触发，用仓库 Secret `OPENAI_API_KEY`（+ 可选 Variable `OPENAI_BASE_URL`）跑真实模型的 RAG + Agent 闭环（`--mode live`）；未配置 Secret 时自动跳过
 - `.github/workflows/gpu-paused.yml`：需要 GPU 的任务（Triton FlashAttention、多卡 DDP、GRPO 训练、真实模型评测）**当前暂停**（所有 job `if: false`，仅保留 `workflow_dispatch` 入口，详见 docs/09）
 
 ## 参考仓库（git submodule）
@@ -85,9 +86,10 @@ make clean                # 清理各语言构建产物
 ```bash
 cd python
 python -m pip install -e ".[dev]"
-pytest -q                 # 82 个用例：梯度检查、FlashAttention 与朴素实现数值等价、ring all-reduce、RAG/Agent 等
+pytest -q                 # 86 个用例：梯度检查、FlashAttention 与朴素实现数值等价、ring all-reduce、RAG/Agent 等
 python scripts/demo.py    # BPE -> MiniGPT 训练 -> 评测报告（CPU 几秒完成）
-python scripts/rag_agent_demo.py   # RAG（分块/混合检索/重排） + Agent 工具调用离线闭环，产出 artifacts/rag_agent_report.json
+python scripts/rag_agent_demo.py --mode offline   # RAG（分块/混合检索/重排） + Agent 工具调用离线闭环
+OPENAI_API_KEY=... OPENAI_MODEL=... python scripts/rag_agent_demo.py --mode live   # 真实模型闭环（OpenAI 兼容接口）
 ```
 
 ## License

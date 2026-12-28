@@ -1,20 +1,36 @@
-"""RAG + Agent 离线端到端 demo（CI 冒烟，无外网 / 无 API Key）。
+"""RAG + Agent 端到端 demo（支持真实模型 / 离线替身两种模式）。
+
+模式（--mode）:
+    auto     默认：检测到 OPENAI_API_KEY 走 live（真实模型），否则走 offline（离线替身）
+    live     真实模型：OpenAIChatModel（OpenAI 兼容 chat.completions + tool calling）
+             可选真实 Embedding：设置 OPENAI_EMBEDDING_MODEL 后使用 OpenAIEmbedder（/embeddings）
+    offline  离线替身：RuleBasedChatModel + 特征哈希 Embedding，无外网 / 无 API Key，CI 使用
+
+环境变量（live）:
+    OPENAI_API_KEY         API Key
+    OPENAI_BASE_URL        可选，如 https://api.openai.com/v1 或任意 OpenAI 兼容网关
+    OPENAI_MODEL           可选，默认 gpt-4o-mini
+    OPENAI_EMBEDDING_MODEL 可选，留空则检索仍用特征哈希 Embedding
+    OPENAI_EXTRA_HEADERS   可选，JSON 对象字符串，附加 HTTP 头
 
 流程与 docs/10-rag-agent.md 一一对应：
-    1. 存：把农技手册语料分块（chunk_size=60, overlap=10）-> 特征哈希 Embedding + BM25 索引
+    1. 存：农技手册语料分块（chunk_size=60, overlap=10）-> Embedding + BM25 索引
     2. 查：向量检索 vs 混合检索（RRF）+ 词面重排，打印 Top-k 命中
     3. 答：拼接“仅根据参考资料回答”的 Prompt
-    4. Agent：注册 get_weather / search_agri_rag 两个工具，用 RuleBasedChatModel 跑通
-       tool_calls -> 程序执行 -> 结果回灌 -> 最终回答（含天气不利 / 天气允许两种情形）
+    4. Agent：注册 get_weather / search_agri_rag 两个工具，跑通
+       tool_calls -> 程序执行 -> 结果回灌 -> 最终回答
     5. 产出 artifacts/rag_agent_report.json 供审计
 
-用法:  python scripts/rag_agent_demo.py [--out-dir artifacts]
+用法:
+    python scripts/rag_agent_demo.py --mode offline --out-dir artifacts
+    OPENAI_API_KEY=... OPENAI_MODEL=deepseek-chat python scripts/rag_agent_demo.py --mode live
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -26,6 +42,8 @@ from llm_stack.rag_agent import (  # noqa: E402
     AgentLoop,
     Document,
     KnowledgeBase,
+    OpenAIChatModel,
+    OpenAIEmbedder,
     RuleBasedChatModel,
     ToolRegistry,
     build_rag_prompt,
@@ -71,6 +89,8 @@ RAG_PARAMS = {
     "required": ["query"],
 }
 
+QUERIES = ("明天我在石家庄能给小麦喷除草剂吗？", "明天合肥能给小麦喷除草剂吗？")
+
 
 def build_tools(kb: KnowledgeBase) -> ToolRegistry:
     reg = ToolRegistry()
@@ -90,21 +110,51 @@ def build_tools(kb: KnowledgeBase) -> ToolRegistry:
     return reg
 
 
+def resolve_mode(requested: str) -> str:
+    if requested not in ("auto", "offline", "live"):
+        raise SystemExit(f"unknown --mode: {requested} (expected auto|offline|live)")
+    if requested == "auto":
+        return "live" if os.environ.get("OPENAI_API_KEY") else "offline"
+    return requested
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("auto", "offline", "live"), default="auto")
     parser.add_argument("--out-dir", type=str, default=str(ROOT / "artifacts"))
     args = parser.parse_args()
 
+    mode = resolve_mode(args.mode)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # 选择模型与 Embedding
+    if mode == "live":
+        model = OpenAIChatModel.from_env()
+        model_desc = f"openai-compatible:{model.model}"
+        if os.environ.get("OPENAI_EMBEDDING_MODEL"):
+            embedder = OpenAIEmbedder.from_env()
+            kb = KnowledgeBase(chunk_size=60, overlap=10, embed_fn=embedder)
+            embed_desc = f"openai-compatible:{embedder.model}"
+        else:
+            kb = KnowledgeBase(embed_dim=128, chunk_size=60, overlap=10)
+            embed_desc = "hash-128"
+    else:
+        model = RuleBasedChatModel()
+        model_desc = "rule-based-mock"
+        kb = KnowledgeBase(embed_dim=128, chunk_size=60, overlap=10)
+        embed_desc = "hash-128"
+    print(f"[mode] {mode} chat_model={model_desc} embedding={embed_desc}")
+
     # 1. 存：分块 + Embedding + BM25
-    kb = KnowledgeBase(embed_dim=128, chunk_size=60, overlap=10)
     n_chunks = kb.add_documents(CORPUS)
-    print(f"[index] docs={len(CORPUS)} chunks={n_chunks} embed_dim={kb.embed_dim} chunk_size={kb.chunk_size} overlap={kb.overlap}")
+    print(
+        f"[index] docs={len(CORPUS)} chunks={n_chunks} embed_dim={kb.embed_dim} "
+        f"chunk_size={kb.chunk_size} overlap={kb.overlap}"
+    )
 
     # 2. 查：向量检索 vs 混合检索 + 重排
-    query = "明天我在石家庄能给小麦喷除草剂吗？"
+    query = QUERIES[0]
     baseline = kb.retrieve(query, top_k=3, use_hybrid=False, use_rerank=False)
     hits = kb.retrieve(query, top_k=3, use_hybrid=True, use_rerank=True)
     print(f"[retrieve] vector-only top1={baseline[0].chunk.chunk_id if baseline else None}")
@@ -119,13 +169,21 @@ def main() -> None:
     # 4. Agent：工具注册 -> 模型决策 -> 程序执行 -> 结果回灌 -> 最终回答
     tools = build_tools(kb)
     print(f"[tools] {tools.names()}")
+    max_steps = 6 if mode == "live" else 5
     runs = []
-    for q in (query, "明天合肥能给小麦喷除草剂吗？"):
-        result = AgentLoop(RuleBasedChatModel(), tools, max_steps=5).run(q)
+    for q in QUERIES:
+        result = AgentLoop(model, tools, max_steps=max_steps).run(q)
         called = [r["name"] for step in result.trace for r in step.results]
         print(f"[agent] q={q}")
         print(f"  steps={result.steps} stop_reason={result.stop_reason} tools={called}")
-        print(f"  answer={result.answer.splitlines()[-1]}")
+        print(f"  answer={result.answer}")
+        assert result.stop_reason == "final", f"agent did not finish: {result.stop_reason}"
+        assert called, "agent did not call any tool"
+        assert result.answer.strip(), "agent returned an empty answer"
+        if mode == "offline":
+            # 离线替身输出确定，可直接断言结论方向
+            expected = "不建议" if q == QUERIES[0] else "可以"
+            assert expected in result.answer, f"unexpected offline answer: {result.answer}"
         runs.append(
             {
                 "query": q,
@@ -145,11 +203,11 @@ def main() -> None:
             }
         )
 
-    assert runs[0]["stop_reason"] == "final" and "不建议" in runs[0]["answer"]
-    assert runs[1]["stop_reason"] == "final" and "可以" in runs[1]["answer"]
-
     # 5. 落盘可审计报告
     report = {
+        "mode": mode,
+        "chat_model": model_desc,
+        "embedding": embed_desc,
         "index": {
             "docs": len(CORPUS),
             "chunks": n_chunks,

@@ -1,0 +1,67 @@
+name: RAG Live (real LLM)
+
+# 手动触发：用真实大模型（OpenAI 兼容 chat.completions + tool calling）跑 RAG + Agent demo。
+# 需要在仓库 Settings > Secrets and variables > Actions 配置：
+#   Secret  OPENAI_API_KEY         （必填）
+#   Variable OPENAI_BASE_URL       （选填，默认 OpenAI 官方；可指向 DeepSeek / 通义千问 / 任意兼容网关）
+#   Variable OPENAI_EXTRA_HEADERS  （选填，JSON 对象字符串；网关要求额外请求头时使用）
+# 未配置 OPENAI_API_KEY 时工作流会跳过执行并在日志中给出提示（不会失败）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Chat model name (OpenAI-compatible)"
+        required: true
+        default: "gpt-4o-mini"
+      embedding_model:
+        description: "Embedding model name (empty = keep hashing embedding)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  rag-live:
+    name: RAG + Agent (real model)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check API key secret
+        id: keycheck
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=RAG Live skipped::OPENAI_API_KEY secret is not configured; add it in Settings > Secrets and variables > Actions and re-run."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.keycheck.outputs.ready == 'true'
+        with:
+          python-version: "3.11"
+      - name: Install package + openai SDK
+        if: steps.keycheck.outputs.ready == 'true'
+        working-directory: python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" openai
+      - name: Run live RAG + Agent demo
+        if: steps.keycheck.outputs.ready == 'true'
+        working-directory: python
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ inputs.model }}
+          OPENAI_EMBEDDING_MODEL: ${{ inputs.embedding_model }}
+          OPENAI_EXTRA_HEADERS: ${{ vars.OPENAI_EXTRA_HEADERS }}
+        run: python scripts/rag_agent_demo.py --mode live --out-dir artifacts
+      - name: Upload report
+        if: steps.keycheck.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rag-live-report
+          path: python/artifacts/rag_agent_report.json

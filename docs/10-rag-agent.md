@@ -82,19 +82,39 @@ RAG 的本质只有 3 个动作：**存（Indexing）→ 查（Retrieval）→ �
               └─▶ 回灌生成："结论：不建议明天喷施除草剂——有降雨或6级大风，药液易漂移、易产生药害。"
 ```
 
-### 3.2 离线替身与在线适配器
+### 3.2 离线替身与真实模型适配器
 
 | 模型类 | 用途 | 说明 |
 | --- | --- | --- |
 | `RuleBasedChatModel` | CI / 单元测试 / 本地无 Key 复现 | 确定性“模型替身”：按关键词决定调哪些工具，再依据工具返回拼结论；不解析自然语言语义 |
-| `OpenAIChatModel` | 在线调用 OpenAI 兼容接口（OpenAI / DeepSeek / 通义千问等） | 需要 `pip install openai` 与 `OPENAI_API_KEY`（可选 `OPENAI_BASE_URL`、`OPENAI_MODEL`）；CI 不访问外网，不参与单测 |
+| `OpenAIChatModel` | **真实模型**：OpenAI 兼容 `chat.completions`（OpenAI / DeepSeek / 通义千问 / 模型网关等），支持 `tool_calls` | 需要 `pip install openai` 与 `OPENAI_API_KEY`（可选 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_EXTRA_HEADERS`） |
+| `OpenAIEmbedder` | 真实 Embedding：OpenAI 兼容 `/embeddings`（`text-embedding-3-small`、`bge-m3` 等） | 通过 `KnowledgeBase(embed_fn=OpenAIEmbedder.from_env())` 替换离线特征哈希；`OPENAI_EMBEDDING_MODEL` 指定模型 |
 
-在线最小闭环（与文章示例等价，复用本仓库工具层）：
+`scripts/rag_agent_demo.py` 的 `--mode`：
+
+| 模式 | 行为 |
+| --- | --- |
+| `auto`（默认） | 检测到 `OPENAI_API_KEY` → `live`，否则 `offline` |
+| `live` | **真实模型** `OpenAIChatModel.from_env()`；若设置 `OPENAI_EMBEDDING_MODEL` 则同时启用真实 Embedding，否则检索仍用特征哈希（`hash-128`） |
+| `offline` | `RuleBasedChatModel` + 特征哈希，CI 主工作流使用 |
+
+真实模型环境变量：
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | 是 | API Key |
+| `OPENAI_BASE_URL` | 否 | 默认 OpenAI 官方；可指向 DeepSeek / 通义千问 / 任意 OpenAI 兼容网关 |
+| `OPENAI_MODEL` | 否 | 默认 `gpt-4o-mini`；示例：`deepseek-chat`、`qwen-plus` |
+| `OPENAI_EMBEDDING_MODEL` | 否 | 留空 = 检索继续用特征哈希；填写后走 `/embeddings` |
+| `OPENAI_EXTRA_HEADERS` | 否 | JSON 对象字符串，附加到每个请求的 HTTP 头（如网关要求的 `x-opencode-session`） |
+
+真实模型最小闭环（复用本仓库工具层）：
 
 ```python
 import os
-from llm_stack.rag_agent import AgentLoop, OpenAIChatModel, ToolRegistry, build_rag_prompt
+from llm_stack.rag_agent import AgentLoop, KnowledgeBase, OpenAIEmbedder, OpenAIChatModel, ToolRegistry
 
+kb = KnowledgeBase(chunk_size=60, overlap=10)   # 检索（hashing 或 embed_fn=OpenAIEmbedder.from_env()）
 tools = ToolRegistry()
 tools.register(
     "get_weather",
@@ -109,14 +129,22 @@ tools.register(
     lambda query: "\n".join(f"[{i}] {h.chunk.text}" for i, h in enumerate(kb.retrieve(query, top_k=3), 1)),
 )
 
-model = OpenAIChatModel(api_key=os.environ["OPENAI_API_KEY"], base_url="https://api.deepseek.com", model="deepseek-chat")
-result = AgentLoop(model, tools, max_steps=5).run("明天我在石家庄能给小麦喷除草剂吗？")
+os.environ.setdefault("OPENAI_MODEL", "deepseek-chat")
+os.environ.setdefault("OPENAI_BASE_URL", "https://api.deepseek.com")
+model = OpenAIChatModel.from_env()
+result = AgentLoop(model, tools, max_steps=6).run("明天我在石家庄能给小麦喷除草剂吗？")
 print(result.answer, result.stop_reason, result.steps)
 ```
 
+真实模型在 GitHub Actions 上的运行方式（`.github/workflows/rag-live.yml`，仅 `workflow_dispatch` 手动触发）：
+
+1. 仓库 Settings → Secrets and variables → Actions 中配置 Secret `OPENAI_API_KEY`（可选 Variable `OPENAI_BASE_URL`、`OPENAI_EXTRA_HEADERS`）；
+2. `gh workflow run rag-live.yml -R edidada/llm-stack-from-primitives -f model=gpt-4o-mini`；
+3. 未配置 `OPENAI_API_KEY` 时该工作流跳过执行并输出 notice，不影响主 CI。
+
 原始 `openai` SDK 写法（只看底层机制）就是文章里的版本：`client.chat.completions.create(model, messages, tools)` →
 `msg.tool_calls` → 执行函数 → 追加 `{"role": "tool", "tool_call_id": tc.id, "content": result}` → 再次调用拿最终回答。
-`OpenAIChatModel.chat` 做的正是这层协议转换（`ToolCall` ↔ `function.arguments` JSON 字符串）。
+`OpenAIChatModel.chat` 做的正是这层协议转换（`ToolCall` ↔ `function.arguments` JSON 字符串），单元测试通过注入假 client 验证，不联网。
 
 ---
 
@@ -136,15 +164,23 @@ print(result.answer, result.stop_reason, result.steps)
 ```bash
 cd python
 python -m pip install -e ".[dev]"
-pytest -q tests/test_rag_agent.py          # RAG / Agent 单元测试（离线）
-python scripts/rag_agent_demo.py --out-dir artifacts
-# 产出 artifacts/rag_agent_report.json：索引参数、向量 vs 混合+重排对比、工具调用轨迹与最终答案
+pytest -q tests/test_rag_agent.py          # RAG / Agent / 真实模型适配器（注入假 client）单元测试
+
+# 离线：无外网、无 API Key（CI 主工作流使用）
+python scripts/rag_agent_demo.py --mode offline --out-dir artifacts
+
+# 真实模型：OpenAI 兼容接口（本地或 Actions）
+pip install openai
+OPENAI_API_KEY=sk-... OPENAI_BASE_URL=https://api.deepseek.com OPENAI_MODEL=deepseek-chat \
+  python scripts/rag_agent_demo.py --mode live --out-dir artifacts
+# 产出 artifacts/rag_agent_report.json：mode / chat_model / embedding / 索引参数 / 检索对比 / 工具调用轨迹与最终答案
 ```
 
-CI（`.github/workflows/ci.yml` 的 `python` job）会自动执行 `pytest -q` 与 `python scripts/rag_agent_demo.py --out-dir artifacts`，
-无需 GPU、无需外网、无需 API Key。
+CI：
+- `.github/workflows/ci.yml` 的 `python` job 执行 `pytest -q` 与 `python scripts/rag_agent_demo.py --mode offline --out-dir artifacts`（无需 GPU、无需外网、无需 API Key）
+- `.github/workflows/rag-live.yml` 手动触发、使用仓库 Secret `OPENAI_API_KEY` 跑 `--mode live` 真实模型闭环
 
 后续进阶路线：
-1. 把 `embed_text` 换成 `bge-m3`，`VectorStore` 换成 Chroma / Milvus / Qdrant，`lexical_rerank_score` 换成 `bge-reranker`；
-2. 把 `get_weather` 换成真实气象 API，把 `RuleBasedChatModel` 换成 `OpenAIChatModel`；
+1. 把 `embed_text` 换成 `OpenAIEmbedder`（或 `bge-m3`），`VectorStore` 换成 Chroma / Milvus / Qdrant，`lexical_rerank_score` 换成 `bge-reranker`；
+2. 把 `get_weather` 换成真实气象 API，`OPENAI_BASE_URL` / `OPENAI_MODEL` 指向业务使用的真实模型服务；
 3. 用 LangGraph 把“检索 → 工具 → 校验 → 回答”编排成多步骤状态机，用 MCP 把外部数据源标准化成工具服务。
