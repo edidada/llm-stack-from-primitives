@@ -90,7 +90,7 @@ make clean                # 清理各语言构建产物
 ```bash
 cd python
 python -m pip install -e ".[dev]"
-pytest -q                 # 124 个用例：8 大环节 + RAG/Agent + Dify 客户端 + MCP 协议等
+pytest -q                 # 123 个用例：8 大环节 + RAG/Agent + Dify 客户端 + MCP 协议等
 python scripts/demo.py    # BPE -> MiniGPT 训练 -> 评测报告（CPU 几秒完成）
 python scripts/rag_agent_demo.py --mode offline   # RAG（分块/混合检索/重排） + Agent 工具调用离线闭环
 OPENAI_API_KEY=... OPENAI_MODEL=... python scripts/rag_agent_demo.py --mode live   # 真实模型闭环（OpenAI 兼容接口）

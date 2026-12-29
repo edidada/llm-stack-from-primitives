@@ -47,7 +47,7 @@ llm-stack-from-primitives/
 │   ├── scripts/rag_agent_demo.py # RAG + Agent 闭环（--mode offline 离线替身 / --mode live 真实模型）
 │   ├── scripts/langgraph_demo.py # LangGraph 状态机版 RAG + Agent（条件边 + 节点路径）
 │   ├── scripts/mcp_rag_server.py # MCP stdio server：把工具暴露给任意 MCP 客户端
-│   └── tests/                    # 124 个单元测试
+│   └── tests/                    # 123 个单元测试
 ├── cpp/                          # FlashAttention CPU 参考实现（CMake + CTest）
 ├── c/                            # FlashAttention CPU 参考实现（C99 + Makefile，零依赖）
 ├── rust/                         # 字节级 BPE 分词器（cargo test）

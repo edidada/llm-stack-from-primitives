@@ -15,7 +15,7 @@
 ```bash
 pip install -e ".[dev]"            # numpy + pytest
 python -m compileall -q llm_stack scripts tests
-pytest -q                          # 124 个用例（含 Dify 客户端 / MCP 协议 / MCP stdio 子进程往返）
+pytest -q                          # 123 个用例（含 Dify 客户端 / MCP 协议 / MCP stdio 子进程往返）
 python scripts/demo.py             # 端到端冒烟：BPE -> MiniGPT 训练 -> evaluation_report.json
 python scripts/rag_agent_demo.py --mode offline   # RAG + Agent 离线闭环：分块/混合检索/重排 -> 工具调用 -> rag_agent_report.json
 ```

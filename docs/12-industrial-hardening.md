@@ -3,7 +3,7 @@
 `python/llm_stack` 原本侧重「数学正确、可运行」；本轮按工业界实际工程要求做了一轮加固：
 **推理性能（KV Cache）、训练必需能力（注意力反向 / AdamW / 梯度裁剪）、大规模数据处理（流式 +
 MinHash LSH 去重）、评测可信度（置信区间 / 容错 / 延迟）、服务健壮性（超时 / 重试 / 持久化）**。
-所有接口保持向后兼容，原有 98 个用例语义不变。
+所有接口保持向后兼容，原有 98 个用例语义不变，合计 123 个用例。
 
 ## 1. 模块 → 增强点对照
 
@@ -51,7 +51,7 @@ dQ_i += dS_ij K_j                            dK_j += dS_ij^T Q_i
 
 ## 3. 新增测试
 
-`python/tests/test_industrial_hardening.py` 共 26 个新用例（参数化展开后），覆盖：
+`python/tests/test_industrial_hardening.py` 共 25 个新用例（参数化展开后），覆盖：
 KV Cache 等价性与生成、checkpoint 往返、AdamW/裁剪、FlashAttention 反向数值梯度（causal/非 causal）、
 批量分词 padding/truncation、LSH 去重与流式 JSONL、身份证脱敏、GRPO mask/序列归一化/非对称裁剪的数值梯度、
 多指标评测/CI/错误隔离/JSONL 数据集、不等长 DDP 加权等价、梯度累积、Scaling 诊断与序列化、
