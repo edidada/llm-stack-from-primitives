@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -255,15 +257,198 @@ class MiniGPT:
         self._cache = None
         return loss, grads
 
+    # ------------------------------------------------------------------ #
+    # 推理：KV Cache 增量前向 + 采样生成
+    # ------------------------------------------------------------------ #
+    def count_params(self) -> int:
+        return int(sum(v.size for v in self.params.values()))
+
+    def _forward_cached(
+        self, idx: Array, past_kv: list[tuple[Array, Array]] | None = None
+    ) -> tuple[Array, list[tuple[Array, Array]]]:
+        """增量解码：只用 idx 中的新 token + 历史 KV 缓存计算 logits。
+
+        与 ``forward`` 数值等价，但每步只计算 T_new 个位置的 Q，复杂度从 O(T^2) 降为 O(T)。
+        past_kv: 每层 (k, v)，形状 (B, n_head, T_past, head_dim)。
+        """
+        idx = np.asarray(idx)
+        if idx.ndim != 2:
+            raise ValueError(f"expected idx of shape (B, T), got {idx.shape}")
+        b, t_new = idx.shape
+        cfg = self.config
+        past_len = 0 if past_kv is None else past_kv[0][0].shape[-2]
+        if past_len + t_new > cfg.max_seq_len:
+            raise ValueError(
+                f"sequence length {past_len + t_new} exceeds max_seq_len {cfg.max_seq_len}"
+            )
+        p = self.params
+        nh = cfg.n_head
+        dh = cfg.d_model // nh
+        scale = 1.0 / np.sqrt(dh)
+
+        x = p["wte"][idx] + p["wpe"][past_len : past_len + t_new][None, :, :]
+        new_kv: list[tuple[Array, Array]] = []
+        for l in range(cfg.n_layer):
+            ln1, _ = layernorm_forward(x, p[f"h{l}.ln1_g"], p[f"h{l}.ln1_b"])
+            q = (ln1 @ p[f"h{l}.wq"]).reshape(b, t_new, nh, dh).transpose(0, 2, 1, 3)
+            k_new = (ln1 @ p[f"h{l}.wk"]).reshape(b, t_new, nh, dh).transpose(0, 2, 1, 3)
+            v_new = (ln1 @ p[f"h{l}.wv"]).reshape(b, t_new, nh, dh).transpose(0, 2, 1, 3)
+            if past_kv is None:
+                k_all, v_all = k_new, v_new
+            else:
+                k_prev, v_prev = past_kv[l]
+                k_all = np.concatenate([k_prev, k_new], axis=2)
+                v_all = np.concatenate([v_prev, v_new], axis=2)
+            t_k = k_all.shape[-2]
+            scores = (q @ k_all.swapaxes(-1, -2)) * scale
+            if t_new > 1:
+                q_pos = np.arange(past_len, past_len + t_new)[:, None]
+                k_pos = np.arange(t_k)[None, :]
+                scores = np.where((k_pos > q_pos)[None, None, :, :], -1e30, scores)
+            scores = scores - scores.max(axis=-1, keepdims=True)
+            e = np.exp(scores)
+            att = e / e.sum(axis=-1, keepdims=True)
+            yh = att @ v_all
+            y = yh.transpose(0, 2, 1, 3).reshape(b, t_new, cfg.d_model)
+            x = x + y @ p[f"h{l}.wo"]
+
+            ln2, _ = layernorm_forward(x, p[f"h{l}.ln2_g"], p[f"h{l}.ln2_b"])
+            pre = ln2 @ p[f"h{l}.w1"] + p[f"h{l}.b1"]
+            x = x + gelu(pre) @ p[f"h{l}.w2"] + p[f"h{l}.b2"]
+            new_kv.append((k_all, v_all))
+
+        xf, _ = layernorm_forward(x, p["lnf_g"], p["lnf_b"])
+        logits = xf @ p["head_w"] + p["head_b"]
+        return logits, new_kv
+
+    def generate(
+        self,
+        idx: Array,
+        max_new_tokens: int = 16,
+        temperature: float = 0.0,
+        top_k: int | None = None,
+        top_p: float | None = None,
+        seed: int | None = None,
+        stop_ids: set[int] | list[int] | None = None,
+    ) -> Array:
+        """自回归生成（带 KV Cache），返回 (B, T_prompt + T_new) 的 token id 数组。
+
+        temperature=0 为贪心解码；>0 时按温度采样，支持 top_k / top_p（nucleus）截断；
+        每个 batch 行共享随机数生成器（seed 固定可复现）。任一序列生成 stop token 时整批停止。
+        """
+        idx = np.asarray(idx)
+        if idx.ndim != 2:
+            raise ValueError(f"expected idx of shape (B, T), got {idx.shape}")
+        if max_new_tokens < 0:
+            raise ValueError("max_new_tokens must be non-negative")
+        if temperature < 0:
+            raise ValueError("temperature must be non-negative")
+        if top_k is not None and top_k <= 0:
+            raise ValueError("top_k must be positive")
+        if top_p is not None and not 0.0 < top_p <= 1.0:
+            raise ValueError("top_p must be in (0, 1]")
+        stop = set(int(t) for t in (stop_ids or ()))
+        rng = np.random.default_rng(seed)
+        logits, kv = self._forward_cached(idx, None)
+        out = idx
+        for _ in range(max_new_tokens):
+            step_logits = logits[:, -1, :].astype(np.float64)
+            if temperature == 0.0:
+                next_tok = np.argmax(step_logits, axis=-1)
+            else:
+                step_logits = step_logits / temperature
+                if top_k is not None:
+                    k = min(int(top_k), step_logits.shape[-1])
+                    threshold = np.partition(step_logits, -k, axis=-1)[:, -k][:, None]
+                    step_logits = np.where(step_logits < threshold, -np.inf, step_logits)
+                step_logits = step_logits - step_logits.max(axis=-1, keepdims=True)
+                probs = np.exp(step_logits)
+                if top_p is not None:
+                    # nucleus：按概率降序保留累计概率达到 top_p 的最小集合
+                    order = np.argsort(-probs, axis=-1)
+                    sorted_probs = np.take_along_axis(probs, order, axis=-1)
+                    cdf = np.cumsum(sorted_probs, axis=-1)
+                    keep_sorted = (cdf - sorted_probs) < top_p
+                    keep_sorted[:, 0] = True
+                    keep = np.zeros_like(keep_sorted, dtype=bool)
+                    np.put_along_axis(keep, order, keep_sorted, axis=-1)
+                    probs = np.where(keep, probs, 0.0)
+                probs = probs / probs.sum(axis=-1, keepdims=True)
+                next_tok = np.array(
+                    [rng.choice(probs.shape[-1], p=probs[i]) for i in range(probs.shape[0])],
+                    dtype=out.dtype,
+                )
+            out = np.concatenate([out, next_tok[:, None].astype(out.dtype)], axis=1)
+            if stop and any(int(t) in stop for t in next_tok):
+                break
+            logits, kv = self._forward_cached(next_tok[:, None], kv)
+        return out
+
+    # ------------------------------------------------------------------ #
+    # 序列化（Checkpoint）
+    # ------------------------------------------------------------------ #
+    def save(self, path: str | Path) -> None:
+        """保存权重 + 配置为单个 .npz（可审计、可复现）。"""
+        meta = {
+            "format_version": 1,
+            "config": asdict(self.config),
+            "dtype": np.dtype(self.dtype).name,
+        }
+        arrays = {f"param__{k}": v for k, v in self.params.items()}
+        arrays["__meta__"] = np.array(json.dumps(meta, ensure_ascii=False))
+        with Path(path).open("wb") as f:
+            np.savez(f, **arrays)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "MiniGPT":
+        with np.load(Path(path), allow_pickle=False) as data:
+            if "__meta__" not in data.files:
+                raise ValueError("invalid checkpoint: missing __meta__")
+            meta = json.loads(str(data["__meta__"]))
+            cfg = GPTConfig(**meta["config"])
+            model = cls(cfg, seed=0, dtype=np.dtype(meta.get("dtype", "float64")))
+            for key in model.params:
+                name = f"param__{key}"
+                if name not in data.files:
+                    raise ValueError(f"invalid checkpoint: missing parameter {key}")
+                arr = data[name]
+                if arr.shape != model.params[key].shape:
+                    raise ValueError(f"shape mismatch for {key}: {arr.shape} vs {model.params[key].shape}")
+                model.params[key] = arr.astype(model.dtype, copy=True)
+        return model
+
+
+def clip_grad_norm_(grads: dict[str, Array], max_norm: float) -> float:
+    """全局 L2 梯度裁剪（in-place 缩放 grads），返回裁剪前的全局梯度范数。"""
+    if max_norm <= 0:
+        raise ValueError("max_norm must be positive")
+    total_sq = sum(float(np.sum(g * g)) for g in grads.values())
+    total_norm = float(np.sqrt(total_sq))
+    if total_norm > max_norm:
+        scale = max_norm / (total_norm + 1e-12)
+        for k in grads:
+            grads[k] *= scale
+    return total_norm
+
 
 class Adam:
-    """Adam optimizer (decoupled weight decay 未启用，保持最小实现)."""
+    """AdamW optimizer: Adam + decoupled weight decay（仅作用于 ndim >= 2 的权重矩阵）。"""
 
-    def __init__(self, params: dict[str, Array], lr: float = 3e-3, betas=(0.9, 0.999), eps: float = 1e-8):
+    def __init__(
+        self,
+        params: dict[str, Array],
+        lr: float = 3e-3,
+        betas=(0.9, 0.999),
+        eps: float = 1e-8,
+        weight_decay: float = 0.0,
+    ):
+        if weight_decay < 0:
+            raise ValueError("weight_decay must be non-negative")
         self.params = params
         self.lr = lr
         self.betas = betas
         self.eps = eps
+        self.weight_decay = weight_decay
         self.step_count = 0
         self.m = {k: np.zeros_like(v) for k, v in params.items()}
         self.v = {k: np.zeros_like(v) for k, v in params.items()}
@@ -278,4 +463,6 @@ class Adam:
             self.v[k] = b2 * self.v[k] + (1 - b2) * g * g
             m_hat = self.m[k] / (1 - b1**t)
             v_hat = self.v[k] / (1 - b2**t)
+            if self.weight_decay > 0.0 and param.ndim >= 2:
+                param -= self.lr * self.weight_decay * param
             param -= self.lr * m_hat / (np.sqrt(v_hat) + self.eps)

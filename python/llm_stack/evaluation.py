@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import random
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +95,49 @@ METRICS: dict[str, Callable[[str, str], float]] = {
 }
 
 
+def bootstrap_ci(
+    values: Sequence[float], n_boot: int = 200, confidence: float = 0.95, seed: int = 0
+) -> list[float]:
+    """非参数 bootstrap 置信区间（百分位法），返回 [lo, hi]。"""
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be in (0, 1)")
+    if n_boot <= 0:
+        raise ValueError("n_boot must be positive")
+    n = len(values)
+    if n == 0:
+        return [0.0, 0.0]
+    rng = random.Random(seed)
+    means = []
+    for _ in range(n_boot):
+        total = 0.0
+        for _ in range(n):
+            total += values[rng.randrange(n)]
+        means.append(total / n)
+    means.sort()
+    alpha = (1.0 - confidence) / 2.0
+    lo_idx = max(0, min(n_boot - 1, int(alpha * n_boot)))
+    hi_idx = max(0, min(n_boot - 1, int((1.0 - alpha) * n_boot) - 1))
+    return [float(means[lo_idx]), float(means[hi_idx])]
+
+
+def load_jsonl_dataset(path: str | Path) -> list[dict]:
+    """从 JSONL 读取评测集，每行一个 {"prompt": ..., "reference": ...}。"""
+    rows: list[dict] = []
+    with Path(path).open("r", encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid JSON at {path}:{lineno}") from exc
+            if not isinstance(rec, dict) or "prompt" not in rec or "reference" not in rec:
+                raise ValueError(f"record at {path}:{lineno} must contain prompt and reference")
+            rows.append(rec)
+    return rows
+
+
 @dataclass
 class EvalConfig:
     run_name: str = "baseline"
@@ -102,6 +146,9 @@ class EvalConfig:
     model_version: str = "tiny-gpt-untrained"
     prompt_template: str = "{prompt}\nAnswer:"
     extra: dict = field(default_factory=dict)
+    on_error: str = "raise"
+    n_bootstrap: int = 200
+    confidence: float = 0.95
 
     @classmethod
     def from_json(cls, path: str | Path) -> "EvalConfig":
@@ -113,35 +160,81 @@ class EvalConfig:
 
 def run_evaluation(
     predict_fn: Callable[[str], str],
-    dataset: Iterable[dict],
+    dataset: Iterable[dict] | str | Path,
     config: EvalConfig,
 ) -> dict:
-    """对 dataset（[{prompt, reference}, ...]）逐条推理+打分，返回可 JSON 序列化的报告。"""
-    if config.metric not in METRICS:
-        raise ValueError(f"unknown metric {config.metric!r}; available: {sorted(METRICS)}")
-    metric_fn = METRICS[config.metric]
-    random.seed(config.seed)  # 评测侧任何随机性都由 seed 固定
+    """对 dataset（[{prompt, reference}, ...] 或 JSONL 路径）逐条推理+打分，返回可 JSON 序列化的报告。
 
-    examples = list(dataset)
+    - config.metric 支持逗号分隔多个指标，如 "token_f1,rouge_l,exact_match"
+    - 报告含每个指标均值、bootstrap 95% 置信区间、逐条延迟与汇总延迟
+    - config.on_error="record" 时单条推理异常记入结果并计 0 分，不中断整批评测
+    """
+    metric_names = [m.strip() for m in config.metric.split(",") if m.strip()]
+    if not metric_names:
+        raise ValueError("metric must not be empty")
+    for name in metric_names:
+        if name not in METRICS:
+            raise ValueError(f"unknown metric {name!r}; available: {sorted(METRICS)}")
+    if config.on_error not in ("raise", "record"):
+        raise ValueError("on_error must be 'raise' or 'record'")
+    examples = load_jsonl_dataset(dataset) if isinstance(dataset, (str, Path)) else list(dataset)
+
     results = []
+    per_metric_scores: dict[str, list[float]] = {name: [] for name in metric_names}
+    latencies_ms: list[float] = []
+    t_start = time.perf_counter()
     for i, ex in enumerate(examples):
         prompt = config.prompt_template.format(prompt=ex["prompt"])
-        prediction = predict_fn(prompt)
+        error: str | None = None
+        t0 = time.perf_counter()
+        try:
+            prediction = predict_fn(prompt)
+        except Exception as exc:  # noqa: BLE001 - 由 on_error 决定是否吞掉
+            if config.on_error == "raise":
+                raise
+            prediction = ""
+            error = f"{type(exc).__name__}: {exc}"
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        latencies_ms.append(latency_ms)
         reference = ex["reference"]
-        score = float(metric_fn(prediction, reference))
-        results.append(
-            {
-                "index": i,
-                "prompt": ex["prompt"],
-                "prediction": prediction,
-                "reference": reference,
-                "score": score,
-                "exact_match": exact_match(prediction, reference),
-            }
-        )
+        scores = {name: float(METRICS[name](prediction, reference)) for name in metric_names}
+        for name in metric_names:
+            per_metric_scores[name].append(scores[name])
+        row = {
+            "index": i,
+            "prompt": ex["prompt"],
+            "prediction": prediction,
+            "reference": reference,
+            "score": scores[metric_names[0]],
+            "scores": scores,
+            "exact_match": exact_match(prediction, reference),
+            "latency_ms": round(latency_ms, 4),
+        }
+        if error is not None:
+            row["error"] = error
+        results.append(row)
 
-    mean_score = sum(r["score"] for r in results) / len(results) if results else 0.0
+    n = len(results)
+    metrics_summary: dict[str, float] = {
+        name: (sum(per_metric_scores[name]) / n if n else 0.0) for name in metric_names
+    }
+    # exact_match 始终作为辅助指标输出（即使没有显式指定）
+    em_scores = [r["exact_match"] for r in results]
+    metrics_summary["exact_match"] = sum(em_scores) / n if n else 0.0
+    ci_summary: dict[str, list[float]] = {}
+    for name in metric_names:
+        ci_summary[name] = bootstrap_ci(
+            per_metric_scores[name], n_boot=config.n_bootstrap, confidence=config.confidence, seed=config.seed
+        )
+    ci_summary["exact_match"] = bootstrap_ci(
+        em_scores, n_boot=config.n_bootstrap, confidence=config.confidence, seed=config.seed
+    )
+    total_ms = (time.perf_counter() - t_start) * 1000.0
+    sorted_lat = sorted(latencies_ms)
+    p95_ms = sorted_lat[min(len(sorted_lat) - 1, int(0.95 * len(sorted_lat)))] if sorted_lat else 0.0
+
     report = {
+        "schema_version": 1,
         "run_name": config.run_name,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "config": {
@@ -149,12 +242,18 @@ def run_evaluation(
             "seed": config.seed,
             "model_version": config.model_version,
             "prompt_template": config.prompt_template,
+            "on_error": config.on_error,
+            "n_bootstrap": config.n_bootstrap,
+            "confidence": config.confidence,
             "extra": config.extra,
         },
-        "num_examples": len(results),
-        "metrics": {
-            config.metric: mean_score,
-            "exact_match": sum(r["exact_match"] for r in results) / len(results) if results else 0.0,
+        "num_examples": n,
+        "metrics": metrics_summary,
+        f"metrics_ci{int(round(config.confidence * 100))}": ci_summary,
+        "latency_ms": {
+            "total": round(total_ms, 4),
+            "mean": round(sum(latencies_ms) / len(latencies_ms), 4) if latencies_ms else 0.0,
+            "p95": round(p95_ms, 4),
         },
         "results": results,
     }

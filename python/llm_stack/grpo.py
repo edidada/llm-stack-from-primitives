@@ -40,13 +40,46 @@ def k3_kl(logps: Array, ref_logps: Array) -> Array:
 
 
 def clipped_surrogate_objective(
-    logps: Array, old_logps: Array, advantages: Array, clip_eps: float = 0.2
+    logps: Array,
+    old_logps: Array,
+    advantages: Array,
+    clip_eps: float = 0.2,
+    clip_eps_high: float | None = None,
 ) -> Array:
-    """逐元素的目标值（需要被最大化）：min(ratio * A, clip(ratio, 1-eps, 1+eps) * A)。"""
+    """逐元素的目标值（需要被最大化）：min(ratio * A, clip(ratio, 1-eps, 1+eps_high) * A)。
+
+    clip_eps_high 用于非对称裁剪（如 DAPO 的 clip-higher：上界更大，鼓励探索）。
+    """
+    if clip_eps <= 0:
+        raise ValueError("clip_eps must be positive")
+    upper = clip_eps if clip_eps_high is None else clip_eps_high
+    if upper <= 0:
+        raise ValueError("clip_eps_high must be positive")
     ratio = np.exp(np.asarray(logps) - np.asarray(old_logps))
     unclipped = ratio * advantages
-    clipped = np.clip(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * advantages
+    clipped = np.clip(ratio, 1.0 - clip_eps, 1.0 + upper) * advantages
     return np.minimum(unclipped, clipped)
+
+
+def _token_weights(mask: Array | None, shape: tuple[int, ...], sequence_normalize: bool) -> Array:
+    """把 mask 归一化为权重，使 loss = sum(w * per_token_loss)，sum(w) == 1。"""
+    if mask is None:
+        mask_arr = np.ones(shape, dtype=np.float64)
+    else:
+        mask_arr = np.asarray(mask, dtype=np.float64)
+        if mask_arr.shape != shape:
+            raise ValueError(f"mask shape {mask_arr.shape} does not match input shape {shape}")
+        if np.any((mask_arr != 0) & (mask_arr != 1)):
+            raise ValueError("mask must contain only 0/1 values")
+        if mask_arr.sum() <= 0:
+            raise ValueError("mask must contain at least one valid token")
+    if not sequence_normalize:
+        return mask_arr / mask_arr.sum()
+    if len(shape) != 2:
+        raise ValueError("sequence_normalize=True requires 2-D inputs of shape (batch, seq_len)")
+    counts = mask_arr.sum(axis=1, keepdims=True)
+    safe = np.maximum(counts, 1.0)
+    return mask_arr / (safe * shape[0])
 
 
 def grpo_loss(
@@ -56,11 +89,27 @@ def grpo_loss(
     advantages: Array,
     clip_eps: float = 0.2,
     beta: float = 0.04,
+    mask: Array | None = None,
+    clip_eps_high: float | None = None,
+    sequence_normalize: bool = False,
 ) -> float:
-    """GRPO 标量损失（最小化）：-mean(surrogate) + beta * mean(k3_kl)."""
-    obj = clipped_surrogate_objective(logps, old_logps, advantages, clip_eps).mean()
-    kl = k3_kl(logps, ref_logps).mean()
-    return float(-obj + beta * kl)
+    """GRPO 标量损失（最小化）：-weighted_mean(surrogate) + beta * weighted_mean(k3_kl)。
+
+    mask: 可选 0/1 掩码（如 completion token mask，padding/prompt 位置为 0）；
+    sequence_normalize=True 时先在每条序列内部对有效 token 取平均，再对 batch 取平均。
+    """
+    if beta < 0:
+        raise ValueError("beta must be non-negative")
+    logps_a = np.asarray(logps, dtype=np.float64)
+    old_a = np.asarray(old_logps, dtype=np.float64)
+    ref_a = np.asarray(ref_logps, dtype=np.float64)
+    adv_a = np.asarray(advantages, dtype=np.float64)
+    if not (logps_a.shape == old_a.shape == ref_a.shape == adv_a.shape):
+        raise ValueError("logps, old_logps, ref_logps and advantages must have the same shape")
+    w = _token_weights(mask, logps_a.shape, sequence_normalize)
+    obj = clipped_surrogate_objective(logps_a, old_a, adv_a, clip_eps, clip_eps_high)
+    kl = k3_kl(logps_a, ref_a)
+    return float(-np.sum(w * obj) + beta * np.sum(w * kl))
 
 
 def grpo_loss_and_grad(
@@ -70,11 +119,16 @@ def grpo_loss_and_grad(
     advantages: Array,
     clip_eps: float = 0.2,
     beta: float = 0.04,
+    mask: Array | None = None,
+    clip_eps_high: float | None = None,
+    sequence_normalize: bool = False,
 ) -> tuple[float, Array]:
     """返回 (loss, d loss / d logps)，梯度为解析手写，测试中与数值梯度逐项比对。
 
+    mask / clip_eps_high / sequence_normalize 语义同 ``grpo_loss``。
+
     推导：
-        surrogate 逐元素 obj = min(u, c)，其中 u = r * A, c = clip(r, 1-eps, 1+eps) * A, r = exp(logp - old)
+        surrogate 逐元素 obj = min(u, c)，其中 u = r * A, c = clip(r, 1-eps, 1+eps_high) * A, r = exp(logp - old)
         d obj / d logp = r * A  若 u <= c（未被裁剪一侧，含裁剪区间内部 u == c）
                        = 0      若 u > c（被裁剪一侧：ratio 越界且 advantage 会把目标推得更远）
         k3 对 logp 的导数: d/dlogp [r_ref - log r_ref - 1] = 1 - r_ref
@@ -83,21 +137,28 @@ def grpo_loss_and_grad(
     old_logps = np.asarray(old_logps, dtype=np.float64)
     ref_logps = np.asarray(ref_logps, dtype=np.float64)
     advantages = np.asarray(advantages, dtype=np.float64)
-    n = logps.size
+    if not (logps.shape == old_logps.shape == ref_logps.shape == advantages.shape):
+        raise ValueError("logps, old_logps, ref_logps and advantages must have the same shape")
+    if beta < 0:
+        raise ValueError("beta must be non-negative")
+    w = _token_weights(mask, logps.shape, sequence_normalize)
 
+    upper = clip_eps if clip_eps_high is None else clip_eps_high
+    if clip_eps <= 0 or upper <= 0:
+        raise ValueError("clip_eps and clip_eps_high must be positive")
     ratio = np.exp(logps - old_logps)
     unclipped = ratio * advantages
-    clipped = np.clip(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * advantages
+    clipped = np.clip(ratio, 1.0 - clip_eps, 1.0 + upper) * advantages
     use_unclipped = unclipped <= clipped
 
-    obj = np.minimum(unclipped, clipped).mean()
+    obj = np.minimum(unclipped, clipped)
     r_ref = np.exp(ref_logps - logps)
-    kl = (r_ref - np.log(r_ref) - 1.0).mean()
-    loss = float(-obj + beta * kl)
+    kl = r_ref - np.log(r_ref) - 1.0
+    loss = float(-np.sum(w * obj) + beta * np.sum(w * kl))
 
     dobj = np.where(use_unclipped, unclipped, 0.0)  # d obj / d logp
     dkl = 1.0 - r_ref  # d k3 / d logp
-    grad = -dobj / n + beta * dkl / n
+    grad = -w * dobj + beta * w * dkl
     return loss, grad
 
 

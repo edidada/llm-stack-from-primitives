@@ -1,9 +1,25 @@
 """llm-stack-from-primitives: from-scratch LLM building blocks in pure Python/NumPy."""
 
-from .attention import flash_attention, lse_reference, naive_attention, softmax
-from .cleaning import clean_documents, exact_dedup, near_dedup, normalize_text, redact_pii
-from .ddp import data_parallel_gradients, ring_all_reduce_mean, ring_all_reduce_sum
-from .evaluation import EvalConfig, rouge_l, run_evaluation, token_f1
+from .attention import flash_attention, flash_attention_backward, lse_reference, naive_attention, softmax
+from .cleaning import (
+    MinHashLSH,
+    clean_documents,
+    clean_jsonl,
+    exact_dedup,
+    near_dedup,
+    near_dedup_lsh,
+    normalize_text,
+    redact_pii,
+)
+from .ddp import average_gradients, data_parallel_gradients, ring_all_reduce_mean, ring_all_reduce_sum
+from .evaluation import (
+    EvalConfig,
+    bootstrap_ci,
+    load_jsonl_dataset,
+    rouge_l,
+    run_evaluation,
+    token_f1,
+)
 from .grpo import (
     clipped_surrogate_objective,
     grpo_loss,
@@ -36,9 +52,16 @@ from .rag_agent import (
     reciprocal_rank_fusion,
     tokenize,
 )
-from .scaling_law import fit_joint_scaling, fit_power_law, optimal_n_d_allocation
+from .scaling_law import (
+    diagnostics,
+    fit_joint_scaling,
+    fit_power_law,
+    load_fit,
+    optimal_n_d_allocation,
+    save_fit,
+)
 from .tokenizer import ByteBPETokenizer, normalize_text as normalize_for_tokenizer
-from .transformer import Adam, GPTConfig, MiniGPT, cross_entropy
+from .transformer import Adam, GPTConfig, MiniGPT, clip_grad_norm_, cross_entropy
 
 __all__ = [
     "Adam",
@@ -56,6 +79,7 @@ __all__ = [
     "McpServer",
     "McpStdioClient",
     "MiniGPT",
+    "MinHashLSH",
     "ModelReply",
     "OpenAIChatModel",
     "OpenAIEmbedder",
@@ -64,21 +88,30 @@ __all__ = [
     "ToolCall",
     "ToolRegistry",
     "build_rag_prompt",
+    "bootstrap_ci",
     "chunk_text",
     "clean_documents",
+    "clean_jsonl",
+    "clip_grad_norm_",
     "cosine_similarity",
+    "diagnostics",
     "embed_text",
     "lexical_rerank_score",
+    "load_fit",
+    "load_jsonl_dataset",
     "reciprocal_rank_fusion",
+    "save_fit",
     "serve_stdio",
     "tokenize",
     "clipped_surrogate_objective",
     "cross_entropy",
+    "average_gradients",
     "data_parallel_gradients",
     "exact_dedup",
     "fit_joint_scaling",
     "fit_power_law",
     "flash_attention",
+    "flash_attention_backward",
     "grpo_loss",
     "grpo_loss_and_grad",
     "group_relative_advantages",
@@ -86,6 +119,7 @@ __all__ = [
     "lse_reference",
     "naive_attention",
     "near_dedup",
+    "near_dedup_lsh",
     "normalize_for_tokenizer",
     "normalize_text",
     "optimal_n_d_allocation",
@@ -100,4 +134,4 @@ __all__ = [
     "__version__",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

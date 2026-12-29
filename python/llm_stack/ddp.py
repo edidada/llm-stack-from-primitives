@@ -34,6 +34,9 @@ def ring_all_reduce_sum(arrays: Sequence[Array]) -> list[Array]:
     if w == 1:
         return [np.array(a, copy=True) for a in arrays]
     shape = arrays[0].shape
+    for a in arrays:
+        if a.shape != shape:
+            raise ValueError(f"all ranks must have the same shape, got {shape} and {a.shape}")
     flat = [np.asarray(a).ravel() for a in arrays]
 
     # 每个 rank 持有 W 个分块；chunk i 的负责 rank 按 ring 轮转
@@ -86,34 +89,85 @@ def data_parallel_gradients(
     full_targets: Array,
     world_size: int,
     merge_fn: Callable[[Sequence[Array]], list[Array]] | None = None,
+    allow_uneven: bool = False,
 ) -> tuple[dict[str, Array], dict[str, Array]]:
     """Simulate a DDP gradient step.
 
     返回 (单进程整 batch 的参考梯度, 经 ring all-reduce 平均后的 DDP 梯度)。
     ``model_factory`` 需返回具备 loss_and_grads(idx, targets) -> (loss, grads) 的对象。
+
+    allow_uneven=False（默认）要求 batch 能被 world_size 整除；
+    allow_uneven=True 时按 numpy.array_split 切成大小相差不超过 1 的 shard，
+    并按各 rank 样本数加权平均（等价于整 batch 均值梯度，工业界 drop_last=False 的语义）。
     """
     if world_size <= 0:
         raise ValueError("world_size must be positive")
-    if full_idx.shape[0] % world_size != 0:
+    n = full_idx.shape[0]
+    if n == 0:
+        raise ValueError("batch must not be empty")
+    if n < world_size:
+        raise ValueError("batch size must be >= world_size")
+    if not allow_uneven and n % world_size != 0:
         raise ValueError("batch must be evenly divisible by world_size for mean-of-means equivalence")
-    merge = merge_fn or ring_all_reduce_mean
+    if allow_uneven and merge_fn is not None:
+        raise ValueError("custom merge_fn requires equal shards; omit merge_fn when allow_uneven=True")
 
     # 参考：单进程处理完整 batch
     ref_model = model_factory()
     _, ref_grads = ref_model.loss_and_grads(full_idx, full_targets)
 
     # 各 rank 处理自己的 shard（等价于每个进程一份相同初始权重的模型副本）
-    shard = full_idx.shape[0] // world_size
+    shard_bounds = np.array_split(np.arange(n), world_size)
     per_rank_grads: list[dict[str, Array]] = []
-    for r in range(world_size):
+    shard_sizes: list[int] = []
+    for r, positions in enumerate(shard_bounds):
         model = model_factory()  # 相同 seed => 相同初始权重（模拟 rank 0 broadcast）
-        idx_r = full_idx[r * shard : (r + 1) * shard]
-        tgt_r = full_targets[r * shard : (r + 1) * shard]
+        idx_r = full_idx[positions]
+        tgt_r = full_targets[positions]
         _, grads_r = model.loss_and_grads(idx_r, tgt_r)
         per_rank_grads.append(grads_r)
+        shard_sizes.append(int(len(positions)))
 
     ddp_grads: dict[str, Array] = {}
     for key in per_rank_grads[0]:
-        reduced = merge([g[key] for g in per_rank_grads])
-        ddp_grads[key] = reduced[0]  # 每个 rank 最终拿到的都是同一份平均梯度
+        if merge_fn is not None:
+            reduced = merge_fn([g[key] for g in per_rank_grads])
+            ddp_grads[key] = reduced[0]
+        elif all(s == shard_sizes[0] for s in shard_sizes):
+            ddp_grads[key] = ring_all_reduce_mean([g[key] for g in per_rank_grads])[0]
+        else:
+            # 不等长 shard：各 rank 的梯度是 shard 均值，先按样本数比例缩放，再求和
+            scaled = [
+                g[key] * (size / n) for g, size in zip(per_rank_grads, shard_sizes)
+            ]
+            ddp_grads[key] = ring_all_reduce_sum(scaled)[0]
     return ref_grads, ddp_grads
+
+
+def average_gradients(grads_list: Sequence[dict[str, Array]], weights: Sequence[float] | None = None) -> dict[str, Array]:
+    """合并多个 micro-batch 的梯度（梯度累积 / 加权平均）。
+
+    weights 为空时等权平均；给出权重时按 weights 归一化加权平均（例如按 micro-batch 的 token 数）。
+    """
+    if not grads_list:
+        raise ValueError("grads_list must not be empty")
+    if weights is not None:
+        if len(weights) != len(grads_list):
+            raise ValueError("weights length must match grads_list")
+        total = float(sum(weights))
+        if total <= 0:
+            raise ValueError("weights must sum to a positive value")
+        norm_weights = [float(w) / total for w in weights]
+    else:
+        norm_weights = [1.0 / len(grads_list)] * len(grads_list)
+    keys = list(grads_list[0].keys())
+    for g in grads_list[1:]:
+        if set(g.keys()) != set(keys):
+            raise ValueError("all gradient dicts must have the same parameter keys")
+    out: dict[str, Array] = {}
+    for key in keys:
+        acc = np.zeros_like(np.asarray(grads_list[0][key], dtype=np.float64))
+        for g, w in zip(grads_list, norm_weights):
+            acc += w * np.asarray(g[key], dtype=np.float64)
+        out[key] = acc
+    return out

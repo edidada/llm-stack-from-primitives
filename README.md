@@ -31,6 +31,7 @@
 - [docs/09-ci-and-gpu-paused.md](docs/09-ci-and-gpu-paused.md)：CI 工作流说明与「GPU 任务暂停」清单
 - [docs/10-rag-agent.md](docs/10-rag-agent.md)：RAG（分块 / Embedding / 混合检索 / 重排 / 证据 Prompt）+ Agent（工具注册 / tool_calls / 回灌 / max_steps 刹车）
 - [docs/11-dify-langchain-mcp.md](docs/11-dify-langchain-mcp.md)：Dify 知识库/工作流与 API、LangGraph 状态机编排、MCP stdio 协议实现与接入
+- [docs/12-industrial-hardening.md](docs/12-industrial-hardening.md)：Python 参考实现的工业级增强（KV Cache 推理、FlashAttention 反向、批量分词、MinHash LSH 流式去重、GRPO mask、评测置信区间与容错、不等长 DDP、RAG 过滤/持久化、工具超时与模型重试）
 
 ## 多语言工程与 CI
 
@@ -89,7 +90,7 @@ make clean                # 清理各语言构建产物
 ```bash
 cd python
 python -m pip install -e ".[dev]"
-pytest -q                 # 98 个用例：8 大环节 + RAG/Agent + Dify 客户端 + MCP 协议等
+pytest -q                 # 124 个用例：8 大环节 + RAG/Agent + Dify 客户端 + MCP 协议等
 python scripts/demo.py    # BPE -> MiniGPT 训练 -> 评测报告（CPU 几秒完成）
 python scripts/rag_agent_demo.py --mode offline   # RAG（分块/混合检索/重排） + Agent 工具调用离线闭环
 OPENAI_API_KEY=... OPENAI_MODEL=... python scripts/rag_agent_demo.py --mode live   # 真实模型闭环（OpenAI 兼容接口）

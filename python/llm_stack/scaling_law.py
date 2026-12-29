@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -22,6 +24,8 @@ class PowerLawFit:
     alpha: float
     c: float
     rmse: float
+    r2: float = 0.0
+    n_points: int = 0
 
     def predict(self, n: Array | float) -> Array | float:
         return self.a * np.power(n, -self.alpha) + self.c
@@ -35,6 +39,8 @@ class JointScalingFit:
     b: float
     beta: float
     rmse: float
+    r2: float = 0.0
+    n_points: int = 0
 
     def predict(self, n: Array | float, d: Array | float) -> Array | float:
         return self.e + self.a * np.power(n, -self.alpha) + self.b * np.power(d, -self.beta)
@@ -42,6 +48,45 @@ class JointScalingFit:
 
 def _rmse(residual: Array) -> float:
     return float(np.sqrt(np.mean(residual**2)))
+
+
+def _r2(loss: Array, residual: Array) -> float:
+    sse = float(np.sum(residual**2))
+    sst = float(np.sum((loss - loss.mean()) ** 2))
+    if sst == 0.0:
+        return 1.0 if sse == 0.0 else 0.0
+    return 1.0 - sse / sst
+
+
+def diagnostics(fit: PowerLawFit | JointScalingFit, loss: Array, pred: Array) -> dict:
+    """在给定数据上评估拟合质量：RMSE / MAE / 最大相对误差 / R²。"""
+    loss = np.asarray(loss, dtype=np.float64)
+    residual = loss - np.asarray(pred, dtype=np.float64)
+    denom = np.maximum(np.abs(loss), 1e-12)
+    return {
+        "rmse": _rmse(residual),
+        "mae": float(np.mean(np.abs(residual))),
+        "max_abs_error": float(np.max(np.abs(residual))),
+        "max_rel_error": float(np.max(np.abs(residual) / denom)),
+        "r2": _r2(loss, residual),
+        "n_points": int(loss.size),
+    }
+
+
+def save_fit(fit: PowerLawFit | JointScalingFit, path: str | Path) -> None:
+    """把拟合结果序列化为 JSON（记录方程参数与样本点数，保证结论可复现）。"""
+    kind = "power_law" if isinstance(fit, PowerLawFit) else "joint_scaling"
+    payload = {"format_version": 1, "kind": kind, "fit": asdict(fit)}
+    Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_fit(path: str | Path) -> PowerLawFit | JointScalingFit:
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if payload.get("kind") == "power_law":
+        return PowerLawFit(**payload["fit"])
+    if payload.get("kind") == "joint_scaling":
+        return JointScalingFit(**payload["fit"])
+    raise ValueError(f"unknown fit kind in {path}")
 
 
 def fit_power_law(n: Array, loss: Array, alpha_grid: Array | None = None) -> PowerLawFit:
@@ -68,7 +113,7 @@ def fit_power_law(n: Array, loss: Array, alpha_grid: Array | None = None) -> Pow
         resid = loss - design @ coef
         rmse = _rmse(resid)
         if best is None or rmse < best.rmse:
-            best = PowerLawFit(a=a, alpha=float(alpha), c=c, rmse=rmse)
+            best = PowerLawFit(a=a, alpha=float(alpha), c=c, rmse=rmse, r2=_r2(loss, resid), n_points=int(n.size))
     if best is None:
         raise RuntimeError("no valid (a>0, c>=0) fit found; check the data or widen alpha_grid")
 
@@ -82,9 +127,10 @@ def fit_power_law(n: Array, loss: Array, alpha_grid: Array | None = None) -> Pow
         a, c = float(coef[0]), float(coef[1])
         if a <= 0 or c < 0:
             continue
-        rmse = _rmse(loss - design @ coef)
+        resid = loss - design @ coef
+        rmse = _rmse(resid)
         if rmse < best.rmse:
-            best = PowerLawFit(a=a, alpha=float(alpha), c=c, rmse=rmse)
+            best = PowerLawFit(a=a, alpha=float(alpha), c=c, rmse=rmse, r2=_r2(loss, resid), n_points=int(n.size))
     return best
 
 
@@ -102,14 +148,15 @@ def fit_joint_scaling(
 
     ones = np.ones_like(n)
 
-    def eval_ab(alpha: float, beta: float) -> tuple[float, float, float, float] | None:
+    def eval_ab(alpha: float, beta: float) -> tuple[float, float, float, float, float] | None:
         design = np.stack([np.power(n, -alpha), np.power(d, -beta), ones], axis=1)
         coef, *_ = np.linalg.lstsq(design, loss, rcond=None)
         e, a, b = float(coef[2]), float(coef[0]), float(coef[1])
         if a <= 0 or b <= 0 or e < 0:
             return None
-        rmse = _rmse(loss - design @ coef)
-        return e, a, b, rmse
+        resid = loss - design @ coef
+        rmse = _rmse(resid)
+        return e, a, b, rmse, _r2(loss, resid)
 
     alphas = np.linspace(0.05, 1.0, coarse_points)
     betas = np.linspace(0.05, 1.0, coarse_points)
@@ -119,9 +166,11 @@ def fit_joint_scaling(
             res = eval_ab(float(alpha), float(beta))
             if res is None:
                 continue
-            e, a, b, rmse = res
+            e, a, b, rmse, r2 = res
             if best is None or rmse < best.rmse:
-                best = JointScalingFit(e=e, a=a, alpha=float(alpha), b=b, beta=float(beta), rmse=rmse)
+                best = JointScalingFit(
+                    e=e, a=a, alpha=float(alpha), b=b, beta=float(beta), rmse=rmse, r2=r2, n_points=int(n.size)
+                )
     if best is None:
         raise RuntimeError("no valid joint fit found")
 
@@ -133,9 +182,11 @@ def fit_joint_scaling(
             res = eval_ab(float(alpha), float(beta))
             if res is None:
                 continue
-            e, a, b, rmse = res
+            e, a, b, rmse, r2 = res
             if rmse < best.rmse:
-                best = JointScalingFit(e=e, a=a, alpha=float(alpha), b=b, beta=float(beta), rmse=rmse)
+                best = JointScalingFit(
+                    e=e, a=a, alpha=float(alpha), b=b, beta=float(beta), rmse=rmse, r2=r2, n_points=int(n.size)
+                )
     return best
 
 

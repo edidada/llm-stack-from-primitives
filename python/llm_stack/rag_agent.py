@@ -28,8 +28,12 @@ import json
 import math
 import os
 import re
+import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 # ---------------------------------------------------------------------------
@@ -177,10 +181,13 @@ class VectorStore:
     def __len__(self) -> int:
         return len(self.chunks)
 
-    def search(self, query_embedding: Sequence[float], top_k: int = 5) -> list[tuple[IndexedChunk, float]]:
+    def search(
+        self, query_embedding: Sequence[float], top_k: int = 5, filter_fn: Callable[[IndexedChunk], bool] | None = None
+    ) -> list[tuple[IndexedChunk, float]]:
         if top_k <= 0:
             raise ValueError("top_k must be positive")
-        scored = [(c, cosine_similarity(query_embedding, c.embedding)) for c in self.chunks]
+        candidates = self.chunks if filter_fn is None else [c for c in self.chunks if filter_fn(c)]
+        scored = [(c, cosine_similarity(query_embedding, c.embedding)) for c in candidates]
         scored.sort(key=lambda item: (-item[1], item[0].chunk_id))
         return scored[:top_k]
 
@@ -228,14 +235,36 @@ class BM25Index:
             total += self.idf(term) * f * (self.k1 + 1.0) / denom
         return total
 
-    def search(self, query: str, top_k: int = 5) -> list[tuple[IndexedChunk, float]]:
+    def search(
+        self, query: str, top_k: int = 5, filter_fn: Callable[[IndexedChunk], bool] | None = None
+    ) -> list[tuple[IndexedChunk, float]]:
         if top_k <= 0:
             raise ValueError("top_k must be positive")
         q_tokens = tokenize(query)
-        scored = [(c, self._score(q_tokens, c)) for c in self.docs]
+        candidates = self.docs if filter_fn is None else [c for c in self.docs if filter_fn(c)]
+        scored = [(c, self._score(q_tokens, c)) for c in candidates]
         scored = [item for item in scored if item[1] > 0.0]
         scored.sort(key=lambda item: (-item[1], item[0].chunk_id))
         return scored[:top_k]
+
+
+def _build_metadata_filter(
+    metadata_filter: dict[str, Any] | Callable[[dict[str, Any]], bool] | None,
+) -> Callable[[IndexedChunk], bool] | None:
+    """把元数据过滤条件转为 chunk 谓词：dict 表示元数据键值全等匹配，callable 接收 metadata。"""
+    if metadata_filter is None:
+        return None
+    if callable(metadata_filter):
+        return lambda chunk: bool(metadata_filter(chunk.metadata))
+    if isinstance(metadata_filter, dict):
+        expected = dict(metadata_filter)
+
+        def predicate(chunk: IndexedChunk) -> bool:
+            md = chunk.metadata or {}
+            return all(k in md and md[k] == v for k, v in expected.items())
+
+        return predicate
+    raise ValueError("metadata_filter must be a dict or a callable or None")
 
 
 def reciprocal_rank_fusion(
@@ -370,17 +399,19 @@ class KnowledgeBase:
         candidate_k: int = 8,
         use_hybrid: bool = True,
         use_rerank: bool = True,
+        metadata_filter: dict[str, Any] | Callable[[dict[str, Any]], bool] | None = None,
     ) -> list[RetrievedChunk]:
-        """查：向量召回 + BM25 召回 -> RRF 融合 -> 词面重排 -> Top-k。"""
+        """查：元数据过滤 + 向量召回 + BM25 召回 -> RRF 融合 -> 词面重排 -> Top-k。"""
         if top_k <= 0:
             raise ValueError("top_k must be positive")
         if len(self.vector_store) == 0:
             return []
         k = max(candidate_k, top_k)
+        filter_fn = _build_metadata_filter(metadata_filter)
         q_emb = self._embed(query)
-        vector_hits = self.vector_store.search(q_emb, top_k=k)
+        vector_hits = self.vector_store.search(q_emb, top_k=k, filter_fn=filter_fn)
         if use_hybrid:
-            keyword_hits = self.bm25.search(query, top_k=k)
+            keyword_hits = self.bm25.search(query, top_k=k, filter_fn=filter_fn)
             fused: list[tuple[IndexedChunk, float]] = reciprocal_rank_fusion([vector_hits, keyword_hits])
             source = "hybrid"
         else:
@@ -393,6 +424,65 @@ class KnowledgeBase:
                 cand.source = source + "+rerank"
             candidates.sort(key=lambda r: (-(r.rerank_score or 0.0), r.chunk.chunk_id))
         return candidates[:top_k]
+
+    # ------------------------------------------------------------------ #
+    # 索引持久化（生产可替换为 FAISS/Milvus/Qdrant 等）
+    # ------------------------------------------------------------------ #
+    def save_index(self, path: str | Path) -> int:
+        """把全部已索引 chunk（含 embedding/tokens/metadata）按 JSONL 落盘，返回写出条数。"""
+        out_path = Path(path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        n = 0
+        with out_path.open("w", encoding="utf-8") as f:
+            for chunk in self.vector_store.chunks:
+                rec = {
+                    "chunk_id": chunk.chunk_id,
+                    "doc_id": chunk.doc_id,
+                    "text": chunk.text,
+                    "start": chunk.start,
+                    "end": chunk.end,
+                    "metadata": chunk.metadata,
+                    "embedding": chunk.embedding,
+                    "tokens": chunk.tokens,
+                }
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                n += 1
+        return n
+
+    @classmethod
+    def load_index(
+        cls,
+        path: str | Path,
+        embed_fn: Callable[[str], Sequence[float]] | None = None,
+        chunk_size: int = 120,
+        overlap: int = 24,
+    ) -> "KnowledgeBase":
+        """从 save_index 写出的 JSONL 恢复索引（不重新计算 embedding）。"""
+        chunks: list[IndexedChunk] = []
+        with Path(path).open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                emb = [float(v) for v in rec["embedding"]]
+                chunks.append(
+                    IndexedChunk(
+                        chunk_id=str(rec["chunk_id"]),
+                        doc_id=str(rec["doc_id"]),
+                        text=str(rec["text"]),
+                        start=int(rec["start"]),
+                        end=int(rec["end"]),
+                        metadata=dict(rec.get("metadata") or {}),
+                        embedding=emb,
+                        tokens=list(rec.get("tokens") or tokenize(str(rec["text"]))),
+                    )
+                )
+        embed_dim = len(chunks[0].embedding) if chunks else None
+        kb = cls(embed_dim=embed_dim, chunk_size=chunk_size, overlap=overlap, embed_fn=embed_fn)
+        kb.vector_store.add(chunks)
+        kb.bm25.add(chunks)
+        return kb
 
 
 # ---------------------------------------------------------------------------
@@ -555,7 +645,10 @@ def _parse_extra_headers(raw: str | None) -> dict[str, str]:
 
 
 def _build_openai_client(
-    api_key: str, base_url: str | None, extra_headers: dict[str, str] | None
+    api_key: str,
+    base_url: str | None,
+    extra_headers: dict[str, str] | None,
+    timeout: float | None = None,
 ) -> Any:
     if not api_key:
         raise ValueError("api_key must not be empty")
@@ -568,6 +661,8 @@ def _build_openai_client(
         kwargs["base_url"] = base_url
     if extra_headers:
         kwargs["default_headers"] = dict(extra_headers)
+    if timeout is not None:
+        kwargs["timeout"] = float(timeout)
     return OpenAI(**kwargs)
 
 
@@ -589,12 +684,21 @@ class OpenAIChatModel:
         model: str = "gpt-4o-mini",
         extra_headers: dict[str, str] | None = None,
         client: Any | None = None,
+        max_retries: int = 0,
+        retry_backoff: float = 0.5,
+        timeout: float | None = None,
     ) -> None:
+        if max_retries < 0:
+            raise ValueError("max_retries must be non-negative")
+        if retry_backoff < 0:
+            raise ValueError("retry_backoff must be non-negative")
         if client is not None:
             self._client = client
         else:
-            self._client = _build_openai_client(api_key, base_url, extra_headers)
+            self._client = _build_openai_client(api_key, base_url, extra_headers, timeout=timeout)
         self.model = model
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
 
     @classmethod
     def from_env(cls) -> "OpenAIChatModel":
@@ -603,13 +707,28 @@ class OpenAIChatModel:
             base_url=os.environ.get("OPENAI_BASE_URL") or None,
             model=os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
             extra_headers=_parse_extra_headers(os.environ.get("OPENAI_EXTRA_HEADERS")),
+            max_retries=int(os.environ.get("OPENAI_MAX_RETRIES", "0")),
+            timeout=float(os.environ["OPENAI_TIMEOUT"]) if os.environ.get("OPENAI_TIMEOUT") else None,
         )
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> ModelReply:
         kwargs: dict[str, Any] = {"model": self.model, "messages": messages}
         if tools:
             kwargs["tools"] = tools
-        resp = self._client.chat.completions.create(**kwargs)
+        attempts = self.max_retries + 1
+        last_exc: Exception | None = None
+        resp = None
+        for attempt in range(attempts):
+            try:
+                resp = self._client.chat.completions.create(**kwargs)
+                break
+            except Exception as exc:  # noqa: BLE001 - 重试后仍失败则原样抛出最后一次异常
+                last_exc = exc
+                if attempt + 1 < attempts:
+                    time.sleep(self.retry_backoff * (2**attempt))
+        if resp is None:
+            assert last_exc is not None
+            raise last_exc
         msg = resp.choices[0].message
         calls: list[ToolCall] = []
         for tc in msg.tool_calls or []:
@@ -694,15 +813,32 @@ class AgentLoop:
         tools: ToolRegistry,
         max_steps: int = 5,
         system_prompt: str | None = None,
+        tool_timeout: float | None = None,
     ) -> None:
         if max_steps <= 0:
             raise ValueError("max_steps must be positive")
         if len(tools) == 0:
             raise ValueError("tools must not be empty")
+        if tool_timeout is not None and tool_timeout <= 0:
+            raise ValueError("tool_timeout must be positive")
         self.model = model
         self.tools = tools
         self.max_steps = max_steps
         self.system_prompt = system_prompt or "你是一个会调用工具的助手：需要外部信息时先调用工具，再依据工具结果回答。"
+        self.tool_timeout = tool_timeout
+
+    def _execute_tool(self, call: ToolCall) -> str:
+        if self.tool_timeout is None:
+            return self.tools.execute(call)
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(self.tools.execute, call)
+        try:
+            result = future.result(timeout=self.tool_timeout)
+        except FutureTimeoutError as exc:
+            executor.shutdown(wait=False)
+            raise TimeoutError(f"tool {call.name} timed out after {self.tool_timeout}s") from exc
+        executor.shutdown(wait=False)
+        return result
 
     def run(self, user_message: str) -> AgentResult:
         messages: list[dict[str, Any]] = [
@@ -738,7 +874,7 @@ class AgentLoop:
             step_results: list[dict[str, Any]] = []
             for call in reply.tool_calls:
                 try:
-                    content = self.tools.execute(call)
+                    content = self._execute_tool(call)
                     ok = True
                 except Exception as exc:  # 工具异常不中断循环，作为观察结果回灌给模型
                     content = f"TOOL_ERROR: {type(exc).__name__}: {exc}"
