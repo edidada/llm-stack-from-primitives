@@ -42,7 +42,7 @@ jobs:
       - uses: actions/setup-python@v7
         if: steps.keycheck.outputs.ready == 'true'
         with:
-          python-version: "3.11"
+          python-version: "3.15"
       - name: Install package + openai SDK
         if: steps.keycheck.outputs.ready == 'true'
         working-directory: python

@@ -1,17 +1,17 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-stack-primitives"
 version = "0.1.0"
 description = "From-scratch LLM primitives in pure Python/NumPy: BPE, Transformer, FlashAttention, DDP, Scaling Law, cleaning, GRPO, evaluation, RAG + Agent, Dify/LangGraph/MCP"
-requires-python = ">=3.10"
-dependencies = ["numpy>=1.24"]
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.4"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
-rag = ["openai>=1.0", "langgraph>=0.2"]
+dev = ["pytest>=9"]
+rag = ["openai>=3.76", "langgraph>=1.3"]
 
 [tool.setuptools.packages.find]
 include = ["llm_stack*"]

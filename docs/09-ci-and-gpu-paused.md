@@ -10,7 +10,7 @@
 
 ## 2. ci.yml 各 job 做什么
 
-### python（ubuntu-latest，Python 3.11）
+### python（ubuntu-latest，Python 3.15）
 
 ```bash
 pip install -e ".[dev]"            # numpy + pytest
@@ -20,15 +20,15 @@ python scripts/demo.py             # 端到端冒烟：BPE -> MiniGPT 训练 -> 
 python scripts/rag_agent_demo.py --mode offline   # RAG + Agent 离线闭环：分块/混合检索/重排 -> 工具调用 -> rag_agent_report.json
 ```
 
-### langchain（ubuntu-latest，Python 3.11 + langgraph）
+### langchain（ubuntu-latest，Python 3.15 + langgraph）
 
 ```bash
-pip install -e ".[dev]" "langgraph>=0.2"
+pip install -e ".[dev]" "langgraph>=1.3"
 python scripts/langgraph_demo.py --out-dir artifacts         # 状态机：plan -> weather(条件边) -> retrieve -> answer
 printf '%s\n' '<initialize>' '<tools/list>' '<tools/call>' | python scripts/mcp_rag_server.py   # MCP stdio 冒烟
 ```
 
-### rag-live（ubuntu-latest，Python 3.11 + openai SDK，`workflow_dispatch`）
+### rag-live（ubuntu-latest，Python 3.15 + openai SDK，`workflow_dispatch`）
 
 ```bash
 pip install -e ".[dev]" openai
@@ -53,7 +53,7 @@ cargo build --release
 cargo test                         # 2 个单元测试 + 7 个集成测试
 ```
 
-### go（ubuntu-latest，Go 1.22）
+### go（ubuntu-latest，Go 1.27）
 
 ```bash
 go vet ./...
@@ -61,7 +61,7 @@ go build ./...
 go test ./... -v
 ```
 
-### typescript（ubuntu-latest，Node 22）
+### typescript（ubuntu-latest，Node 26）
 
 ```bash
 npm ci
